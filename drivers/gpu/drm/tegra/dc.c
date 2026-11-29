@@ -881,6 +881,7 @@ static const struct drm_plane_helper_funcs tegra_plane_helper_funcs = {
 	.atomic_check = tegra_plane_atomic_check,
 	.atomic_disable = tegra_plane_atomic_disable,
 	.atomic_update = tegra_plane_atomic_update,
+	.get_scanout_buffer = tegra_plane_get_scanout_buffer,
 };
 
 static unsigned long tegra_plane_get_possible_crtcs(struct drm_device *drm)

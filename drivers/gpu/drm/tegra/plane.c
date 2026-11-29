@@ -12,6 +12,8 @@
 #include <drm/drm_fourcc.h>
 #include <drm/drm_framebuffer.h>
 #include <drm/drm_gem_atomic_helper.h>
+#include <drm/drm_panic.h>
+#include <drm/drm_panic_helper.h>
 
 #include "dc.h"
 #include "plane.h"
@@ -131,6 +133,7 @@ const struct drm_plane_funcs tegra_plane_funcs = {
 	.atomic_duplicate_state = tegra_plane_atomic_duplicate_state,
 	.atomic_destroy_state = tegra_plane_atomic_destroy_state,
 	.format_mod_supported = tegra_plane_format_mod_supported,
+	DRM_PANIC_PLANE_FUNCS,
 };
 
 static int tegra_dc_pin(struct tegra_dc *dc, struct tegra_plane_state *state)
@@ -216,6 +219,43 @@ void tegra_plane_cleanup_fb(struct drm_plane *plane,
 
 	if (dc)
 		tegra_dc_unpin(dc, to_tegra_plane_state(state));
+}
+
+int tegra_plane_get_scanout_buffer(struct drm_plane *plane,
+				   struct drm_scanout_buffer *sb)
+{
+	struct tegra_plane_state *state;
+	struct drm_framebuffer *fb;
+	struct tegra_bo *bo;
+
+	if (!plane->state || !plane->state->fb || !plane->state->visible)
+		return -ENODEV;
+
+	state = to_tegra_plane_state(plane->state);
+	fb = plane->state->fb;
+
+	/* drm_panic can only draw into linear, non-reflected buffers */
+	if (state->tiling.mode != TEGRA_BO_TILING_MODE_PITCH ||
+	    state->reflect_x || state->reflect_y)
+		return -ENODEV;
+
+	/*
+	 * Only buffers with a write-combined kernel mapping are supported
+	 * (DMA API allocations and the fbdev framebuffer). Drawing through
+	 * the cached linear mapping of shmem pages would need a cache clean,
+	 * which is not panic-safe.
+	 */
+	bo = tegra_fb_get_plane(fb, 0);
+	if (!bo->vaddr)
+		return -ENODEV;
+
+	iosys_map_set_vaddr(&sb->map[0], bo->vaddr + fb->offsets[0]);
+	sb->format = fb->format;
+	sb->width = fb->width;
+	sb->height = fb->height;
+	sb->pitch[0] = fb->pitches[0];
+
+	return 0;
 }
 
 static int tegra_plane_calculate_memory_bandwidth(struct drm_plane_state *state)

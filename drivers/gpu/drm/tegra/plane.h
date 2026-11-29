@@ -9,6 +9,7 @@
 #include <drm/drm_plane.h>
 
 struct icc_path;
+struct drm_scanout_buffer;
 struct tegra_bo;
 struct tegra_dc;
 
@@ -84,6 +85,8 @@ int tegra_plane_prepare_fb(struct drm_plane *plane,
 			   struct drm_plane_state *state);
 void tegra_plane_cleanup_fb(struct drm_plane *plane,
 			    struct drm_plane_state *state);
+int tegra_plane_get_scanout_buffer(struct drm_plane *plane,
+				   struct drm_scanout_buffer *sb);
 
 int tegra_plane_state_add(struct tegra_plane *plane,
 			  struct drm_plane_state *state);
