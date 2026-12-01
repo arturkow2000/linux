@@ -306,6 +306,62 @@ prefences_done:
 #endif
 }
 
+#define PUSH_SLOTS 1
+#define PUSH_WIDE_SLOTS 2
+
+#if HOST1X_HW >= 2
+#define SUBMIT_WAIT_SLOTS PUSH_WIDE_SLOTS
+#else
+#define SUBMIT_WAIT_SLOTS PUSH_SLOTS
+#endif
+
+#if HOST1X_HW >= 6
+#define SUBMIT_SETCLASS_SLOTS PUSH_WIDE_SLOTS
+#else
+#define SUBMIT_SETCLASS_SLOTS PUSH_SLOTS
+#endif
+
+/*
+ * The most push buffer slots channel_program_cdma() may use for the job. Waits
+ * are counted as relative waits, which are followed by a SETCLASS, prefences
+ * use fewer.
+ */
+static unsigned int job_push_slots(struct host1x_job *job)
+{
+	unsigned int slots = 0, i;
+
+	for (i = 0; i < job->num_cmds; i++) {
+		struct host1x_job_cmd *cmd = &job->cmds[i];
+
+		if (cmd->is_wait) {
+			slots += SUBMIT_WAIT_SLOTS + SUBMIT_SETCLASS_SLOTS;
+		} else {
+			dma_addr_t addr = cmd->gather.base + cmd->gather.offset;
+
+			/* see submit_gathers() */
+			slots += upper_32_bits(addr) ? PUSH_WIDE_SLOTS : PUSH_SLOTS;
+		}
+	}
+
+#if HOST1X_HW >= 6
+	/* prefences: MLOCK and host1x class, MLOCK release */
+	slots += PUSH_WIDE_SLOTS + PUSH_SLOTS;
+	/* engine class, idle before and after the gathers, MLOCK release */
+	slots += PUSH_WIDE_SLOTS;
+	slots += PUSH_SLOTS + SUBMIT_WAIT_SLOTS + SUBMIT_SETCLASS_SLOTS;
+	slots += PUSH_SLOTS + SUBMIT_WAIT_SLOTS + PUSH_SLOTS;
+#else
+	/* serialization, wait base synchronization and SETCLASS */
+	slots += 3 * PUSH_SLOTS;
+#endif
+
+	/*
+	 * A job smaller than the push buffer wraps around its end at most once,
+	 * where host1x_cdma_push_wide() may pad one slot.
+	 */
+	return slots + 1;
+}
+
 static void job_complete_callback(struct dma_fence *fence, struct dma_fence_cb *cb)
 {
 	struct host1x_job *job = container_of(cb, struct host1x_job, fence_cb);
@@ -329,6 +385,13 @@ static int channel_submit(struct host1x_job *job)
 
 	/* before error checks, return current max */
 	prev_max = job->syncpt_end = host1x_syncpt_read_max(sp);
+
+	/*
+	 * Only completed jobs give push buffer space back, a job that doesn't
+	 * fit into the empty push buffer would wait for space forever.
+	 */
+	if (job_push_slots(job) > HOST1X_PUSHBUFFER_SLOTS - 1)
+		return -E2BIG;
 
 	/* get submit lock */
 	err = mutex_lock_interruptible(&ch->submitlock);
