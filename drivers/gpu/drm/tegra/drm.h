@@ -108,6 +108,11 @@ struct tegra_drm_client {
 	/* Set by driver */
 	unsigned int version;
 	const struct tegra_drm_client_ops *ops;
+	/*
+	 * Jobs rely on register state left by earlier jobs, which a runtime
+	 * suspend loses: keep the engine powered while a channel is open.
+	 */
+	bool stateful;
 };
 
 static inline struct tegra_drm_client *

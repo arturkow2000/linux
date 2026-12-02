@@ -4,6 +4,7 @@
 #include <linux/host1x.h>
 #include <linux/iommu.h>
 #include <linux/list.h>
+#include <linux/pm_runtime.h>
 
 #include <drm/drm_drv.h>
 #include <drm/drm_file.h>
@@ -44,6 +45,9 @@ static void tegra_drm_channel_context_close(struct tegra_drm_context *context)
 		host1x_memory_context_put(context->memory_context);
 
 	xa_destroy(&context->mappings);
+
+	if (context->client->stateful)
+		pm_runtime_put_autosuspend(context->client->base.dev);
 
 	host1x_channel_put(context->channel);
 
@@ -139,10 +143,16 @@ int tegra_drm_ioctl_channel_open(struct drm_device *drm, void *data, struct drm_
 		}
 	}
 
+	if (client->stateful) {
+		err = pm_runtime_resume_and_get(client->base.dev);
+		if (err)
+			goto put_memctx;
+	}
+
 	err = xa_alloc(&fpriv->contexts, &args->context, context, XA_LIMIT(1, U32_MAX),
 		       GFP_KERNEL);
 	if (err < 0)
-		goto put_memctx;
+		goto put_pm;
 
 	context->client = client;
 	xa_init_flags(&context->mappings, XA_FLAGS_ALLOC1);
@@ -155,6 +165,9 @@ int tegra_drm_ioctl_channel_open(struct drm_device *drm, void *data, struct drm_
 
 	return 0;
 
+put_pm:
+	if (client->stateful)
+		pm_runtime_put_autosuspend(client->base.dev);
 put_memctx:
 	if (context->memory_context)
 		host1x_memory_context_put(context->memory_context);

@@ -524,6 +524,7 @@ static int gr3d_probe(struct platform_device *pdev)
 	INIT_LIST_HEAD(&gr3d->client.list);
 	gr3d->client.version = gr3d->soc->version;
 	gr3d->client.ops = &gr3d_ops;
+	gr3d->client.stateful = true;
 
 	err = devm_tegra_core_dev_init_opp_table_common(&pdev->dev);
 	if (err)

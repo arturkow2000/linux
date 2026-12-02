@@ -287,6 +287,7 @@ static int gr2d_probe(struct platform_device *pdev)
 	INIT_LIST_HEAD(&gr2d->client.list);
 	gr2d->client.version = gr2d->soc->version;
 	gr2d->client.ops = &gr2d_ops;
+	gr2d->client.stateful = true;
 
 	err = devm_tegra_core_dev_init_opp_table_common(dev);
 	if (err)
