@@ -31,7 +31,7 @@ static bool fw_check_addr_valid(struct tegra_drm_firewall *fw, u32 offset)
 	for (i = 0; i < fw->submit->num_used_mappings; i++) {
 		struct tegra_drm_mapping *m = fw->submit->used_mappings[i].mapping;
 
-		if (offset >= m->iova && offset <= m->iova_end)
+		if (offset >= m->iova && offset < m->iova_end)
 			return true;
 	}
 
