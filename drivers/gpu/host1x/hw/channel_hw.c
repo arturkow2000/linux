@@ -15,6 +15,7 @@
 #include "../channel.h"
 #include "../context.h"
 #include "../dev.h"
+#include "../hwctx.h"
 #include "../intr.h"
 #include "../job.h"
 
@@ -209,7 +210,77 @@ static void host1x_enable_gather_filter(struct host1x_channel *ch)
 #endif
 }
 
-static void channel_program_cdma(struct host1x_job *job)
+#if HOST1X_HW < 6
+/* Push buffer slots of submit_hwctx_switch(). */
+#define HWCTX_SWITCH_SLOTS 5
+
+/* The engine is done with all earlier work: a 3D class increment. */
+#define SYNCPT_COND_OP_DONE 1
+
+/*
+ * Before the job, saves the state of the context the engine ran before, and
+ * restores the job's own, see hwctx.c. With no save, the state is dropped.
+ * The increments come before the job's, which its relative waits count from.
+ */
+static void submit_hwctx_switch(struct host1x_job *job,
+				struct host1x_hwctx_save **save)
+{
+	struct host1x_channel *ch = job->channel;
+	struct host1x_cdma *cdma = &ch->cdma;
+	struct host1x_syncpt *sp = job->syncpt;
+	struct host1x_hwctx *prev = ch->hwctx;
+	struct host1x_hwctx *next = job->hwctx;
+	u32 idle, drained, op;
+
+	/* an engine reset leaves nothing to save */
+	if (ch->hwctx_lost) {
+		if (prev)
+			host1x_hwctx_put(prev);
+		prev = NULL;
+		ch->hwctx = NULL;
+		ch->hwctx_lost = false;
+	}
+
+	if (!next || next == prev)
+		return;
+
+	if (prev && *save) {
+		/* wait for the engine to be idle */
+		idle = host1x_syncpt_incr_max(sp, 1);
+		host1x_cdma_push(cdma,
+				 host1x_opcode_setclass(prev->class, 0, 0),
+				 host1x_opcode_imm_incr_syncpt(SYNCPT_COND_OP_DONE,
+							       sp->id));
+		op = host1x_opcode_setclass(HOST1X_CLASS_HOST1X,
+					    host1x_uclass_wait_syncpt_r(), 1);
+		host1x_cdma_push(cdma, op,
+				 host1x_class_host_wait_syncpt(sp->id, idle));
+
+		/* read the registers, and wait for the CPU to drain them */
+		host1x_cdma_push(cdma, host1x_opcode_gather(prev->save_words),
+				 lower_32_bits(prev->save_dma));
+		drained = host1x_syncpt_incr_max(sp, 1);
+		host1x_cdma_push(cdma, op,
+				 host1x_class_host_wait_syncpt(sp->id, drained));
+
+		WRITE_ONCE(prev->valid, true);
+		host1x_hwctx_save_start(*save, prev, ch, sp, idle);
+		*save = NULL;
+	} else if (prev) {
+		dev_warn_ratelimited(ch->dev, "dropping context state\n");
+		WRITE_ONCE(prev->valid, false);
+		host1x_hwctx_put(prev);
+	}
+
+	ch->hwctx = host1x_hwctx_get(next);
+	if (READ_ONCE(next->valid))
+		host1x_cdma_push(cdma, host1x_opcode_gather(next->restore_words),
+				 lower_32_bits(next->restore_dma));
+}
+#endif
+
+static void channel_program_cdma(struct host1x_job *job,
+				 struct host1x_hwctx_save **save)
 {
 	struct host1x_cdma *cdma = &job->channel->cdma;
 	struct host1x_syncpt *sp = job->syncpt;
@@ -289,6 +360,8 @@ prefences_done:
 					host1x_syncpt_read_max(sp)));
 	}
 
+	submit_hwctx_switch(job, save);
+
 	/* Synchronize base register to allow using it for relative waiting */
 	if (sp->base)
 		synchronize_syncpt_base(job);
@@ -353,6 +426,8 @@ static unsigned int job_push_slots(struct host1x_job *job)
 #else
 	/* serialization, wait base synchronization and SETCLASS */
 	slots += 3 * PUSH_SLOTS;
+	if (job->hwctx)
+		slots += HWCTX_SWITCH_SLOTS * PUSH_SLOTS;
 #endif
 
 	/*
@@ -374,6 +449,7 @@ static int channel_submit(struct host1x_job *job)
 {
 	struct host1x_channel *ch = job->channel;
 	struct host1x_syncpt *sp = job->syncpt;
+	struct host1x_hwctx_save *save = NULL;
 	u32 prev_max = 0;
 	u32 syncval;
 	int err;
@@ -398,6 +474,13 @@ static int channel_submit(struct host1x_job *job)
 	if (err)
 		return err;
 
+	/*
+	 * A save may be needed, which can't be allocated under the CDMA lock.
+	 * Only submits change the channel's context, under the submit lock.
+	 */
+	if (HOST1X_HW < 6 && job->hwctx && ch->hwctx && ch->hwctx != job->hwctx)
+		save = host1x_hwctx_save_alloc();
+
 	host1x_channel_set_streamid(ch);
 	host1x_enable_gather_filter(ch);
 	host1x_hw_syncpt_assign_to_channel(host, sp, ch);
@@ -406,10 +489,11 @@ static int channel_submit(struct host1x_job *job)
 	err = host1x_cdma_begin(&ch->cdma, job);
 	if (err) {
 		mutex_unlock(&ch->submitlock);
+		host1x_hwctx_save_free(save);
 		return err;
 	}
 
-	channel_program_cdma(job);
+	channel_program_cdma(job, &save);
 	syncval = host1x_syncpt_read_max(sp);
 
 	/*
@@ -430,6 +514,9 @@ static int channel_submit(struct host1x_job *job)
 	trace_host1x_channel_submitted(dev_name(ch->dev), prev_max, syncval);
 
 	mutex_unlock(&ch->submitlock);
+
+	/* unused if the switch went away, e.g. with a reset */
+	host1x_hwctx_save_free(save);
 
 	if (err == -ENOENT)
 		host1x_cdma_update(&ch->cdma);

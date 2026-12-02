@@ -101,6 +101,9 @@ static void job_free(struct kref *ref)
 	if (job->syncpt)
 		host1x_syncpt_put(job->syncpt);
 
+	if (job->hwctx)
+		host1x_hwctx_put(job->hwctx);
+
 	kfree(job);
 }
 

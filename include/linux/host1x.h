@@ -82,6 +82,40 @@ struct host1x_client_ops {
 };
 
 /**
+ * struct host1x_hwctx_reg - a range of an engine's context registers
+ * @offset: the first register, or the index register of an indirect range
+ * @count: the number of registers, or of words of an indirect range
+ * @data: the data register of an indirect range, 0 for direct registers
+ */
+struct host1x_hwctx_reg {
+	u16 offset;
+	u16 count;
+	u16 data;
+};
+
+/**
+ * struct host1x_hwctx_desc - an engine's hardware context
+ * @regs: its registers, saved and restored in this order
+ * @num_regs: the number of register ranges
+ * @prologue: register writes (opcodes) that start a restore
+ * @num_prologue: the number of prologue words
+ * @module: the engine's module ID, for indirect register reads
+ *
+ * Engines whose jobs rely on register state left by earlier jobs of the
+ * same context describe it, for host1x to save and restore it when the
+ * jobs of different contexts share the engine. Only supported on host1x01.
+ */
+struct host1x_hwctx_desc {
+	const struct host1x_hwctx_reg *regs;
+	unsigned int num_regs;
+	const u32 *prologue;
+	unsigned int num_prologue;
+	unsigned int module;
+};
+
+struct host1x_hwctx;
+
+/**
  * struct host1x_client - host1x client structure
  * @list: list node for the host1x client
  * @host: pointer to struct device representing the host1x controller
@@ -96,6 +130,7 @@ struct host1x_client_ops {
  * @usecount: reference count for this structure
  * @lock: mutex for mutually exclusive concurrency
  * @cache: host1x buffer object cache
+ * @hwctx: hardware context of the engine, if host1x is to switch it
  */
 struct host1x_client {
 	struct list_head list;
@@ -116,6 +151,8 @@ struct host1x_client {
 	struct mutex lock;
 
 	struct host1x_bo_cache cache;
+
+	const struct host1x_hwctx_desc *hwctx;
 };
 
 /*
@@ -342,6 +379,9 @@ struct host1x_job {
 	/* Fast-forward syncpoint increments on job timeout */
 	bool syncpt_recovery;
 
+	/* Hardware context the job runs in, see host1x_hwctx_alloc() */
+	struct host1x_hwctx *hwctx;
+
 	/* Callback called when job is freed */
 	void (*release)(struct host1x_job *job);
 	void *user_data;
@@ -357,6 +397,10 @@ struct host1x_job {
 	/* Engine offset to program stream ID to */
 	u32 engine_streamid_offset;
 };
+
+struct host1x_hwctx *host1x_hwctx_alloc(struct host1x_client *client);
+struct host1x_hwctx *host1x_hwctx_get(struct host1x_hwctx *ctx);
+void host1x_hwctx_put(struct host1x_hwctx *ctx);
 
 struct host1x_job *host1x_job_alloc(struct host1x_channel *ch,
 				    u32 num_cmdbufs, u32 num_relocs,

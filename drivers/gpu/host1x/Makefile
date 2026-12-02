@@ -11,6 +11,7 @@ host1x-y = \
 	mipi.o \
 	tegra114-mipi.o \
 	fence.o \
+	hwctx.o \
 	hw/host1x01.o \
 	hw/host1x02.o \
 	hw/host1x04.o \

@@ -163,6 +163,12 @@ static inline u32 host1x_uclass_indoff_rwn_read_v(void)
 {
 	return 1;
 }
+static inline u32 host1x_uclass_inddata_r(void)
+{
+	return 0x2e;
+}
+#define HOST1X_UCLASS_INDDATA \
+	host1x_uclass_inddata_r()
 #define HOST1X_UCLASS_INDOFF_INDROFFSET_F(v) \
 	host1x_uclass_indoff_indroffset_f(v)
 #endif

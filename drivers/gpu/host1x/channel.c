@@ -109,6 +109,11 @@ static void release_channel(struct kref *kref)
 	host1x_hw_cdma_stop(host, &channel->cdma);
 	host1x_cdma_deinit(&channel->cdma);
 
+	if (channel->hwctx)
+		host1x_hwctx_put(channel->hwctx);
+	channel->hwctx = NULL;
+	channel->hwctx_lost = false;
+
 	clear_bit(channel->id, chlist->allocated_channels);
 }
 

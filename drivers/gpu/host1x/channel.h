@@ -32,6 +32,13 @@ struct host1x_channel {
 	struct host1x_client *client;
 	struct device *dev;
 	struct host1x_cdma cdma;
+
+	/*
+	 * The hardware context the engine has the state of, and whether a
+	 * reset lost it. Under the CDMA lock, see submit_hwctx_switch().
+	 */
+	struct host1x_hwctx *hwctx;
+	bool hwctx_lost;
 };
 
 /* channel list operations */

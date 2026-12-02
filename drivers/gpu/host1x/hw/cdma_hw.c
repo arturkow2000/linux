@@ -354,6 +354,9 @@ static void cdma_timeout_handler(struct work_struct *work)
 			mutex_unlock(&cdma->lock);
 			return;
 		}
+
+		/* its contexts' state is gone, see submit_hwctx_switch() */
+		ch->hwctx_lost = true;
 	}
 
 	/* release any held MLOCK */
