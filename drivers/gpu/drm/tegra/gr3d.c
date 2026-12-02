@@ -119,9 +119,28 @@ static int gr3d_exit(struct host1x_client *client)
 	return 0;
 }
 
+/*
+ * Resets the memory clients first, which waits for and blocks the engine's
+ * outstanding memory accesses, then the engine.
+ */
+static int gr3d_reset(struct host1x_client *client)
+{
+	struct gr3d *gr3d = to_gr3d(host1x_to_drm_client(client));
+	int err;
+
+	err = reset_control_bulk_assert(gr3d->nresets, gr3d->resets);
+	if (err)
+		return err;
+
+	usleep_range(10, 20);
+
+	return reset_control_bulk_deassert(gr3d->nresets, gr3d->resets);
+}
+
 static const struct host1x_client_ops gr3d_client_ops = {
 	.init = gr3d_init,
 	.exit = gr3d_exit,
+	.reset = gr3d_reset,
 };
 
 static int gr3d_open_channel(struct tegra_drm_client *client,

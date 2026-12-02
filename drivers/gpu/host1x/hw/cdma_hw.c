@@ -294,9 +294,11 @@ static void timeout_release_mlock(struct host1x_cdma *cdma)
 static void cdma_timeout_handler(struct work_struct *work)
 {
 	u32 syncpt_val;
+	struct host1x_client *client;
 	struct host1x_cdma *cdma;
 	struct host1x *host1x;
 	struct host1x_channel *ch;
+	int err;
 
 	cdma = container_of(to_delayed_work(work), struct host1x_cdma,
 			    timeout.wq);
@@ -335,6 +337,24 @@ static void cdma_timeout_handler(struct work_struct *work)
 
 	/* stop HW, resetting channel/module */
 	host1x_hw_cdma_freeze(host1x, cdma);
+
+	/*
+	 * The engine may still access the job's memory, which is released
+	 * below. Without an IOMMU it would then corrupt whatever memory gets
+	 * reused, so reset the engine first. If that fails, keep the channel
+	 * frozen, with its jobs and their memory held.
+	 */
+	client = cdma->timeout.client;
+	if (client->ops && client->ops->reset) {
+		err = client->ops->reset(client);
+		if (err) {
+			dev_err(host1x->dev,
+				"%s: failed to reset %s: %d, channel stays frozen\n",
+				__func__, dev_name(client->dev), err);
+			mutex_unlock(&cdma->lock);
+			return;
+		}
+	}
 
 	/* release any held MLOCK */
 	timeout_release_mlock(cdma);

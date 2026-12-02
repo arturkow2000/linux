@@ -109,9 +109,28 @@ static int gr2d_exit(struct host1x_client *client)
 	return 0;
 }
 
+/*
+ * Resets the memory client first, which waits for and blocks the engine's
+ * outstanding memory accesses, then the engine.
+ */
+static int gr2d_reset(struct host1x_client *client)
+{
+	struct gr2d *gr2d = to_gr2d(host1x_to_drm_client(client));
+	int err;
+
+	err = reset_control_bulk_assert(gr2d->nresets, gr2d->resets);
+	if (err)
+		return err;
+
+	usleep_range(10, 20);
+
+	return reset_control_bulk_deassert(gr2d->nresets, gr2d->resets);
+}
+
 static const struct host1x_client_ops gr2d_client_ops = {
 	.init = gr2d_init,
 	.exit = gr2d_exit,
+	.reset = gr2d_reset,
 };
 
 static int gr2d_open_channel(struct tegra_drm_client *client,
