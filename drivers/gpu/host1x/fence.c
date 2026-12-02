@@ -66,10 +66,22 @@ static bool host1x_syncpt_fence_enable_signaling(struct dma_fence *f)
 	return true;
 }
 
+/*
+ * Lets dma_resv and sync_file merges drop expired fences without waiting
+ * on them, instead of keeping every fence nobody enabled signaling for.
+ */
+static bool host1x_syncpt_fence_signaled(struct dma_fence *f)
+{
+	struct host1x_syncpt_fence *sf = to_host1x_fence(f);
+
+	return host1x_syncpt_is_expired(sf->sp, sf->threshold);
+}
+
 static const struct dma_fence_ops host1x_syncpt_fence_ops = {
 	.get_driver_name = host1x_syncpt_fence_get_driver_name,
 	.get_timeline_name = host1x_syncpt_fence_get_timeline_name,
 	.enable_signaling = host1x_syncpt_fence_enable_signaling,
+	.signaled = host1x_syncpt_fence_signaled,
 };
 
 void host1x_fence_signal(struct host1x_syncpt_fence *f)
@@ -100,6 +112,7 @@ static void do_fence_timeout(struct work_struct *work)
 	struct delayed_work *dwork = (struct delayed_work *)work;
 	struct host1x_syncpt_fence *f =
 		container_of(dwork, struct host1x_syncpt_fence, timeout_work);
+	unsigned long flags;
 
 	if (atomic_xchg(&f->signaling, 1)) {
 		/* Already on interrupt path, drop timeout path reference if any. */
@@ -116,8 +129,12 @@ static void do_fence_timeout(struct work_struct *work)
 		dma_fence_put(&f->base);
 	}
 
-	dma_fence_set_error(&f->base, -ETIMEDOUT);
-	dma_fence_signal(&f->base);
+	/* It may have expired since, and been signaled through .signaled. */
+	dma_fence_lock_irqsave(&f->base, flags);
+	if (!dma_fence_is_signaled_locked(&f->base))
+		dma_fence_set_error(&f->base, -ETIMEDOUT);
+	dma_fence_signal_locked(&f->base);
+	dma_fence_unlock_irqrestore(&f->base, flags);
 	if (f->timeout)
 		dma_fence_put(&f->base);
 }
