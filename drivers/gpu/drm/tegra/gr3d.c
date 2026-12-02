@@ -35,6 +35,7 @@ struct gr3d_soc {
 	unsigned int version;
 	unsigned int num_clocks;
 	unsigned int num_resets;
+	const struct host1x_hwctx_desc *hwctx;
 };
 
 struct gr3d {
@@ -191,10 +192,69 @@ static const struct tegra_drm_client_ops gr3d_ops = {
 	.submit = tegra_drm_submit,
 };
 
+#define GR3D_CTX_DIRECT(offset, count) { offset, count, 0 }
+#define GR3D_CTX_INDIRECT(index, data, count) { index, count, data }
+
+/*
+ * The Tegra20 3D engine's state, from the downstream nvhost driver: direct
+ * registers, and memories behind index and data registers, such as the
+ * shader programs and constants.
+ */
+static const struct host1x_hwctx_reg tegra20_gr3d_ctx_regs[] = {
+	GR3D_CTX_DIRECT(0xe00, 4),
+	GR3D_CTX_DIRECT(0xe05, 30),
+	GR3D_CTX_DIRECT(0xe25, 2),
+	GR3D_CTX_DIRECT(0xe28, 2),
+	GR3D_CTX_DIRECT(0x001, 2),
+	GR3D_CTX_DIRECT(0x00c, 10),
+	GR3D_CTX_DIRECT(0x100, 34),
+	GR3D_CTX_DIRECT(0x124, 2),
+	GR3D_CTX_DIRECT(0x200, 5),
+	GR3D_CTX_INDIRECT(0x205, 0x206, 1024),
+	GR3D_CTX_INDIRECT(0x207, 0x208, 1024),
+	GR3D_CTX_DIRECT(0x209, 1),
+	GR3D_CTX_DIRECT(0x300, 64),
+	GR3D_CTX_DIRECT(0x343, 25),
+	GR3D_CTX_DIRECT(0x363, 2),
+	GR3D_CTX_DIRECT(0x400, 16),
+	GR3D_CTX_DIRECT(0x411, 1),
+	GR3D_CTX_DIRECT(0x500, 4),
+	GR3D_CTX_DIRECT(0x520, 32),
+	GR3D_CTX_INDIRECT(0x540, 0x541, 64),
+	GR3D_CTX_INDIRECT(0x600, 0x602, 16),
+	GR3D_CTX_INDIRECT(0x603, 0x604, 128),
+	GR3D_CTX_DIRECT(0x608, 4),
+	GR3D_CTX_DIRECT(0x60e, 1),
+	GR3D_CTX_INDIRECT(0x700, 0x701, 64),
+	GR3D_CTX_DIRECT(0x710, 50),
+	GR3D_CTX_INDIRECT(0x800, 0x802, 16),
+	GR3D_CTX_INDIRECT(0x803, 0x804, 512),
+	GR3D_CTX_INDIRECT(0x805, 0x806, 64),
+	GR3D_CTX_DIRECT(0x820, 32),
+	GR3D_CTX_INDIRECT(0x900, 0x901, 64),
+	GR3D_CTX_DIRECT(0x902, 2),
+	GR3D_CTX_DIRECT(0xa02, 10),
+	GR3D_CTX_DIRECT(0xe04, 1),
+	GR3D_CTX_DIRECT(0xe2a, 1),
+};
+
+/* IMM PSEQ_QUAD_ID 0, as downstream starts a restore */
+static const u32 tegra20_gr3d_ctx_prologue[] = { 0x45450000 };
+
+static const struct host1x_hwctx_desc tegra20_gr3d_ctx = {
+	.regs = tegra20_gr3d_ctx_regs,
+	.num_regs = ARRAY_SIZE(tegra20_gr3d_ctx_regs),
+	.prologue = tegra20_gr3d_ctx_prologue,
+	.num_prologue = ARRAY_SIZE(tegra20_gr3d_ctx_prologue),
+	/* host1x module ID */
+	.module = 6,
+};
+
 static const struct gr3d_soc tegra20_gr3d_soc = {
 	.version = 0x20,
 	.num_clocks = 1,
 	.num_resets = 2,
+	.hwctx = &tegra20_gr3d_ctx,
 };
 
 static const struct gr3d_soc tegra30_gr3d_soc = {
@@ -523,6 +583,7 @@ static int gr3d_probe(struct platform_device *pdev)
 
 	INIT_LIST_HEAD(&gr3d->client.list);
 	gr3d->client.version = gr3d->soc->version;
+	gr3d->client.base.hwctx = gr3d->soc->hwctx;
 	gr3d->client.ops = &gr3d_ops;
 	gr3d->client.stateful = true;
 

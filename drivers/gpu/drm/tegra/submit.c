@@ -491,6 +491,8 @@ submit_create_job(struct tegra_drm_context *context, struct gather_bo *bo,
 	job->client = &context->client->base;
 	job->class = context->client->base.class;
 	job->serialize = true;
+	if (context->hwctx)
+		job->hwctx = host1x_hwctx_get(context->hwctx);
 
 	if (in_fence)
 		submit_job_add_prefence(job, in_fence, class);

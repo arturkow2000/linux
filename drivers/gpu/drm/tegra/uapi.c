@@ -46,6 +46,9 @@ static void tegra_drm_channel_context_close(struct tegra_drm_context *context)
 
 	xa_destroy(&context->mappings);
 
+	if (context->hwctx)
+		host1x_hwctx_put(context->hwctx);
+
 	if (context->client->stateful)
 		pm_runtime_put_autosuspend(context->client->base.dev);
 
@@ -143,10 +146,16 @@ int tegra_drm_ioctl_channel_open(struct drm_device *drm, void *data, struct drm_
 		}
 	}
 
+	context->hwctx = host1x_hwctx_alloc(&client->base);
+	if (IS_ERR(context->hwctx)) {
+		err = PTR_ERR(context->hwctx);
+		goto put_memctx;
+	}
+
 	if (client->stateful) {
 		err = pm_runtime_resume_and_get(client->base.dev);
 		if (err)
-			goto put_memctx;
+			goto put_hwctx;
 	}
 
 	err = xa_alloc(&fpriv->contexts, &args->context, context, XA_LIMIT(1, U32_MAX),
@@ -168,6 +177,9 @@ int tegra_drm_ioctl_channel_open(struct drm_device *drm, void *data, struct drm_
 put_pm:
 	if (client->stateful)
 		pm_runtime_put_autosuspend(client->base.dev);
+put_hwctx:
+	if (context->hwctx)
+		host1x_hwctx_put(context->hwctx);
 put_memctx:
 	if (context->memory_context)
 		host1x_memory_context_put(context->memory_context);

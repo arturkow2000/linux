@@ -121,6 +121,8 @@ static void tegra_drm_context_free(struct tegra_drm_context *context)
 {
 	context->client->ops->close_channel(context);
 	pm_runtime_put(context->client->base.dev);
+	if (context->hwctx)
+		host1x_hwctx_put(context->hwctx);
 	kfree(context);
 }
 
@@ -205,6 +207,8 @@ int tegra_drm_submit(struct tegra_drm_context *context,
 	job->class = client->class;
 	job->serialize = true;
 	job->syncpt_recovery = true;
+	if (context->hwctx)
+		job->hwctx = host1x_hwctx_get(context->hwctx);
 
 	/*
 	 * Track referenced BOs so that they can be unreferenced after the
@@ -432,27 +436,37 @@ static int tegra_client_open(struct tegra_drm_file *fpriv,
 {
 	int err;
 
+	context->hwctx = host1x_hwctx_alloc(&client->base);
+	if (IS_ERR(context->hwctx))
+		return PTR_ERR(context->hwctx);
+
 	err = pm_runtime_resume_and_get(client->base.dev);
 	if (err)
-		return err;
+		goto put_hwctx;
 
 	err = client->ops->open_channel(client, context);
 	if (err < 0) {
 		pm_runtime_put(client->base.dev);
-		return err;
+		goto put_hwctx;
 	}
 
 	err = idr_alloc(&fpriv->legacy_contexts, context, 1, 0, GFP_KERNEL);
 	if (err < 0) {
 		client->ops->close_channel(context);
 		pm_runtime_put(client->base.dev);
-		return err;
+		goto put_hwctx;
 	}
 
 	context->client = client;
 	context->id = err;
 
 	return 0;
+
+put_hwctx:
+	if (context->hwctx)
+		host1x_hwctx_put(context->hwctx);
+	context->hwctx = NULL;
+	return err;
 }
 
 static int tegra_open_channel(struct drm_device *drm, void *data,

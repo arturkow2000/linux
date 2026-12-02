@@ -66,6 +66,9 @@ struct tegra_drm_context {
 	struct tegra_drm_client *client;
 	struct host1x_channel *channel;
 
+	/* The engine's state of the context, NULL if host1x doesn't switch it */
+	struct host1x_hwctx *hwctx;
+
 	/* Only used by legacy UAPI. */
 	unsigned int id;
 
