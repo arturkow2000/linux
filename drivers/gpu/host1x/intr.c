@@ -6,6 +6,7 @@
  */
 
 #include <linux/clk.h>
+#include <linux/dma-fence.h>
 #include <linux/interrupt.h>
 #include <linux/overflow.h>
 #include "dev.h"
@@ -103,15 +104,52 @@ void host1x_intr_handle_interrupt(struct host1x *host, unsigned int id)
 	spin_unlock(&sp->fences.lock);
 }
 
+/*
+ * Fences of a syncpoint share its fence context, so they must signal in
+ * threshold order. Times out the fences with a timeout of their own up to
+ * @threshold, which a timeout of the fence at @threshold may otherwise
+ * overtake. Fences without a timeout are private waiters that wait on.
+ */
+void host1x_intr_time_out_fences(struct host1x *host, struct host1x_syncpt *sp,
+				 u32 threshold)
+{
+	struct host1x_syncpt_fence *fence, *tmp;
+	unsigned long irqflags;
+
+	spin_lock_irqsave(&sp->fences.lock, irqflags);
+
+	list_for_each_entry_safe(fence, tmp, &sp->fences.list, list) {
+		if ((s32)wrapping_sub(u32, fence->threshold, threshold) > 0)
+			break;
+
+		if (!fence->timeout)
+			continue;
+
+		list_del_init(&fence->list);
+		if (!dma_fence_is_signaled_locked(&fence->base))
+			dma_fence_set_error(&fence->base, -ETIMEDOUT);
+		host1x_fence_signal(fence);
+	}
+
+	host1x_intr_update_hw_state(host, sp);
+
+	spin_unlock_irqrestore(&sp->fences.lock, irqflags);
+}
+
 int host1x_intr_init(struct host1x *host)
 {
 	struct host1x_intr_irq_data *irq_data;
 	unsigned int id;
 	int i, err;
 
+	u64 context;
+
+	context = dma_fence_context_alloc(host1x_syncpt_nb_pts(host));
+
 	for (id = 0; id < host1x_syncpt_nb_pts(host); ++id) {
 		struct host1x_syncpt *syncpt = &host->syncpt[id];
 
+		syncpt->fences.context = context + id;
 		spin_lock_init(&syncpt->fences.lock);
 		INIT_LIST_HEAD(&syncpt->fences.list);
 	}

@@ -9,6 +9,7 @@
 #define __HOST1X_INTR_H
 
 struct host1x;
+struct host1x_syncpt;
 struct host1x_syncpt_fence;
 
 struct host1x_intr_irq_data {
@@ -33,5 +34,8 @@ void host1x_intr_handle_interrupt(struct host1x *host, unsigned int id);
 void host1x_intr_add_fence_locked(struct host1x *host, struct host1x_syncpt_fence *fence);
 
 bool host1x_intr_remove_fence(struct host1x *host, struct host1x_syncpt_fence *fence);
+
+void host1x_intr_time_out_fences(struct host1x *host, struct host1x_syncpt *sp,
+				 u32 threshold);
 
 #endif

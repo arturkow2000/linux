@@ -21,6 +21,8 @@ struct host1x_syncpt_fence {
 };
 
 struct host1x_fence_list {
+	/* the syncpoint's timeline, with its thresholds as seqnos */
+	u64 context;
 	spinlock_t lock;
 	struct list_head list;
 };

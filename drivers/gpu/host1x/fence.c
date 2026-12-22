@@ -129,6 +129,9 @@ static void do_fence_timeout(struct work_struct *work)
 		dma_fence_put(&f->base);
 	}
 
+	/* Earlier fences on the timeline must not signal after this one. */
+	host1x_intr_time_out_fences(f->sp->host, f->sp, f->threshold);
+
 	/* It may have expired since, and been signaled through .signaled. */
 	dma_fence_lock_irqsave(&f->base, flags);
 	if (!dma_fence_is_signaled_locked(&f->base))
@@ -153,7 +156,7 @@ struct dma_fence *host1x_fence_create(struct host1x_syncpt *sp, u32 threshold,
 	fence->timeout = timeout;
 
 	dma_fence_init(&fence->base, &host1x_syncpt_fence_ops, &sp->fences.lock,
-		       dma_fence_context_alloc(1), 0);
+		       sp->fences.context, threshold);
 
 	INIT_DELAYED_WORK(&fence->timeout_work, do_fence_timeout);
 
