@@ -895,7 +895,8 @@ static void tegra_debugfs_init(struct drm_minor *minor)
 
 static const struct drm_driver tegra_drm_driver = {
 	.driver_features = DRIVER_MODESET | DRIVER_GEM |
-			   DRIVER_ATOMIC | DRIVER_RENDER | DRIVER_SYNCOBJ,
+			   DRIVER_ATOMIC | DRIVER_RENDER | DRIVER_SYNCOBJ |
+			   DRIVER_SYNCOBJ_TIMELINE,
 	.open = tegra_drm_open,
 	.postclose = tegra_drm_postclose,
 
