@@ -12,6 +12,8 @@ struct tegra_drm_firewall {
 	u32 pos;
 	u32 end;
 	u32 class;
+	/* checks the stream, or only follows its classes */
+	bool enforce;
 };
 
 static int fw_next(struct tegra_drm_firewall *fw, u32 *word)
@@ -48,7 +50,7 @@ static int fw_check_reg(struct tegra_drm_firewall *fw, u32 offset)
 	if (err)
 		return err;
 
-	if (!fw->client->ops->is_addr_reg)
+	if (!fw->enforce || !fw->client->ops->is_addr_reg)
 		return 0;
 
 	is_addr = fw->client->ops->is_addr_reg(fw->client->base.dev, fw->class,
@@ -97,7 +99,7 @@ static int fw_check_regs_imm(struct tegra_drm_firewall *fw, u32 offset)
 {
 	bool is_addr;
 
-	if (!fw->client->ops->is_addr_reg)
+	if (!fw->enforce || !fw->client->ops->is_addr_reg)
 		return 0;
 
 	is_addr = fw->client->ops->is_addr_reg(fw->client->base.dev, fw->class,
@@ -110,6 +112,9 @@ static int fw_check_regs_imm(struct tegra_drm_firewall *fw, u32 offset)
 
 static int fw_check_class(struct tegra_drm_firewall *fw, u32 class)
 {
+	if (!fw->enforce)
+		return 0;
+
 	if (!fw->client->ops->is_valid_class) {
 		if (class == fw->client->base.class)
 			return 0;
@@ -152,6 +157,7 @@ int tegra_drm_fw_validate(struct tegra_drm_client *client, u32 *data, u32 start,
 		.pos = start,
 		.end = start+words,
 		.class = *job_class,
+		.enforce = IS_ENABLED(CONFIG_TEGRA_HOST1X_FIREWALL),
 	};
 	bool payload_valid = false;
 	u32 payload;

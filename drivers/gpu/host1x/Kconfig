@@ -24,6 +24,9 @@ config TEGRA_HOST1X_FIREWALL
 	default y
 	help
 	  Say yes if kernel should protect command streams from tampering.
+	  This covers the jobs of the legacy submit and of the Tegra DRM
+	  channel UAPI. Without, their address and class writes go
+	  unchecked.
 
 	  If unsure, choose Y.
 
