@@ -753,9 +753,18 @@ static int drm_syncobj_import_sync_file_fence(struct drm_file *file_private,
 	}
 
 	if (point) {
-		struct dma_fence_chain *chain = dma_fence_chain_alloc();
+		struct dma_fence_chain *chain;
+		struct dma_fence *tmp = fence;
 
-		if (!chain) {
+		/*
+		 * The sync_file may hold a point of another timeline, a
+		 * dma_fence_chain, which mustn't be chained again.
+		 */
+		fence = dma_fence_unwrap_merge(tmp);
+		dma_fence_put(tmp);
+		chain = dma_fence_chain_alloc();
+		if (!fence || !chain) {
+			dma_fence_chain_free(chain);
 			ret = -ENOMEM;
 			goto out;
 		}
