@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /* Copyright (c) 2020 NVIDIA Corporation */
 
+#include <linux/dma-fence-chain.h>
 #include <linux/dma-fence-unwrap.h>
 #include <linux/dma-mapping.h>
 #include <linux/file.h>
@@ -560,6 +561,210 @@ done:
 	return job;
 }
 
+/* A syncobj point that gets the job's completion fence. */
+struct submit_signal {
+	struct drm_syncobj *syncobj;
+	/* preallocated for a timeline point, NULL for a binary syncobj */
+	struct dma_fence_chain *chain;
+	u64 point;
+};
+
+/*
+ * Gets the fences of syncobj_in and the syncobj_waits array, merged into
+ * one, or NULL if there are none.
+ */
+static int submit_get_in_fence(struct tegra_drm_context *context, struct drm_file *file,
+			       struct drm_tegra_channel_submit *args,
+			       struct dma_fence **in_fence)
+{
+	struct drm_tegra_submit_syncobj *waits = NULL;
+	struct dma_fence_unwrap *cursors = NULL;
+	struct dma_fence **fences;
+	u32 i, num = 0, max;
+	int err;
+
+	*in_fence = NULL;
+
+	max = args->num_syncobj_waits + !!args->syncobj_in;
+	if (max == 0)
+		return 0;
+
+	if (args->num_syncobj_waits) {
+		waits = alloc_copy_user_array(u64_to_user_ptr(args->syncobj_waits_ptr),
+					      args->num_syncobj_waits, sizeof(*waits));
+		if (IS_ERR(waits)) {
+			SUBMIT_ERR(context, "failed to copy syncobj waits from userspace");
+			return PTR_ERR(waits);
+		}
+	}
+
+	fences = kcalloc(max, sizeof(*fences), GFP_KERNEL);
+	if (!fences) {
+		err = -ENOMEM;
+		goto free;
+	}
+
+	if (args->syncobj_in) {
+		err = drm_syncobj_find_fence(file, args->syncobj_in, 0, 0, &fences[num]);
+		if (err) {
+			SUBMIT_ERR(context, "invalid syncobj_in '%#x'", args->syncobj_in);
+			goto put;
+		}
+		num++;
+	}
+
+	for (i = 0; i < args->num_syncobj_waits; i++) {
+		if (waits[i].flags) {
+			SUBMIT_ERR(context, "unknown flags given for syncobj wait");
+			err = -EINVAL;
+			goto put;
+		}
+
+		err = drm_syncobj_find_fence(file, waits[i].handle, waits[i].point, 0,
+					     &fences[num]);
+		if (err) {
+			SUBMIT_ERR(context, "invalid syncobj wait '%#x' point %llu",
+				   waits[i].handle, waits[i].point);
+			goto put;
+		}
+		num++;
+	}
+
+	if (num == 1) {
+		*in_fence = fences[0];
+		num = 0;
+		err = 0;
+		goto put;
+	}
+
+	cursors = kcalloc(num, sizeof(*cursors), GFP_KERNEL);
+	if (!cursors) {
+		err = -ENOMEM;
+		goto put;
+	}
+
+	*in_fence = __dma_fence_unwrap_merge(num, fences, cursors);
+	err = *in_fence ? 0 : -ENOMEM;
+
+put:
+	for (i = 0; i < num; i++)
+		dma_fence_put(fences[i]);
+	kfree(cursors);
+	kfree(fences);
+free:
+	kvfree(waits);
+	return err;
+}
+
+static void submit_put_signals(struct submit_signal *signals, u32 num)
+{
+	u32 i;
+
+	for (i = 0; i < num; i++) {
+		dma_fence_chain_free(signals[i].chain);
+		if (signals[i].syncobj)
+			drm_syncobj_put(signals[i].syncobj);
+	}
+
+	kfree(signals);
+}
+
+/*
+ * Looks up syncobj_out and the syncobj_signals array, and allocates what
+ * signaling them needs, so that it can't fail once the job is submitted.
+ */
+static struct submit_signal *
+submit_get_signals(struct tegra_drm_context *context, struct drm_file *file,
+		   struct drm_tegra_channel_submit *args, u32 *num_signals)
+{
+	struct drm_tegra_submit_syncobj *syncobjs = NULL;
+	struct submit_signal *signals;
+	u32 i, num = 0, max;
+	int err;
+
+	*num_signals = 0;
+
+	max = args->num_syncobj_signals + !!args->syncobj_out;
+	if (max == 0)
+		return NULL;
+
+	if (args->num_syncobj_signals) {
+		syncobjs = alloc_copy_user_array(u64_to_user_ptr(args->syncobj_signals_ptr),
+						 args->num_syncobj_signals, sizeof(*syncobjs));
+		if (IS_ERR(syncobjs)) {
+			SUBMIT_ERR(context, "failed to copy syncobj signals from userspace");
+			return ERR_CAST(syncobjs);
+		}
+	}
+
+	signals = kcalloc(max, sizeof(*signals), GFP_KERNEL);
+	if (!signals) {
+		err = -ENOMEM;
+		goto free;
+	}
+
+	if (args->syncobj_out) {
+		signals[num].syncobj = drm_syncobj_find(file, args->syncobj_out);
+		if (!signals[num].syncobj) {
+			SUBMIT_ERR(context, "invalid syncobj_out '%#x'", args->syncobj_out);
+			err = -ENOENT;
+			goto put;
+		}
+		num++;
+	}
+
+	for (i = 0; i < args->num_syncobj_signals; i++, num++) {
+		struct submit_signal *signal = &signals[num];
+
+		if (syncobjs[i].flags) {
+			SUBMIT_ERR(context, "unknown flags given for syncobj signal");
+			err = -EINVAL;
+			goto put;
+		}
+
+		signal->syncobj = drm_syncobj_find(file, syncobjs[i].handle);
+		if (!signal->syncobj) {
+			SUBMIT_ERR(context, "invalid syncobj signal '%#x'", syncobjs[i].handle);
+			err = -ENOENT;
+			goto put;
+		}
+
+		signal->point = syncobjs[i].point;
+		if (signal->point) {
+			signal->chain = dma_fence_chain_alloc();
+			if (!signal->chain) {
+				err = -ENOMEM;
+				goto put;
+			}
+		}
+	}
+
+	kvfree(syncobjs);
+	*num_signals = num;
+	return signals;
+
+put:
+	submit_put_signals(signals, max);
+free:
+	kvfree(syncobjs);
+	return ERR_PTR(err);
+}
+
+static void submit_signal(struct submit_signal *signals, u32 num, struct dma_fence *fence)
+{
+	u32 i;
+
+	for (i = 0; i < num; i++) {
+		if (signals[i].chain) {
+			drm_syncobj_add_point(signals[i].syncobj, signals[i].chain, fence,
+					      signals[i].point);
+			signals[i].chain = NULL;
+		} else {
+			drm_syncobj_replace_fence(signals[i].syncobj, fence);
+		}
+	}
+}
+
 static void release_job(struct host1x_job *job)
 {
 	struct tegra_drm_client *client = container_of(job->client, struct tegra_drm_client, base);
@@ -589,10 +794,11 @@ int tegra_drm_ioctl_channel_submit(struct drm_device *drm, void *data,
 	struct tegra_drm_file *fpriv = file->driver_priv;
 	struct drm_tegra_channel_submit *args = data;
 	struct tegra_drm_submit_data *job_data;
-	struct drm_syncobj *syncobj = NULL;
+	struct submit_signal *signals = NULL;
 	struct dma_fence *in_fence = NULL;
 	struct tegra_drm_context *context;
 	u32 num_prefence_waits = 0;
+	u32 num_signals = 0;
 	struct host1x_job *job;
 	struct gather_bo *bo;
 	u32 i;
@@ -619,25 +825,21 @@ int tegra_drm_ioctl_channel_submit(struct drm_device *drm, void *data,
 		active_memctx = context->memory_context;
 	}
 
-	if (args->syncobj_in) {
-		err = drm_syncobj_find_fence(file, args->syncobj_in, 0, 0, &in_fence);
-		if (err) {
-			SUBMIT_ERR(context, "invalid syncobj_in '%#x'", args->syncobj_in);
-			goto unlock;
-		}
+	err = submit_get_in_fence(context, file, args, &in_fence);
+	if (err)
+		goto unlock;
 
+	if (in_fence) {
 		err = submit_handle_in_fence(context, host1x, in_fence, &num_prefence_waits);
 		if (err)
 			goto put_in_fence;
 	}
 
-	if (args->syncobj_out) {
-		syncobj = drm_syncobj_find(file, args->syncobj_out);
-		if (!syncobj) {
-			SUBMIT_ERR(context, "invalid syncobj_out '%#x'", args->syncobj_out);
-			err = -ENOENT;
-			goto put_in_fence;
-		}
+	signals = submit_get_signals(context, file, args, &num_signals);
+	if (IS_ERR(signals)) {
+		err = PTR_ERR(signals);
+		signals = NULL;
+		goto put_in_fence;
 	}
 
 	/* Allocate gather BO and copy gather words in. */
@@ -739,7 +941,7 @@ int tegra_drm_ioctl_channel_submit(struct drm_device *drm, void *data,
 	/* Return postfences to userspace and add fences to DMA reservations. */
 	args->syncpt.value = job->syncpt_end;
 
-	if (syncobj) {
+	if (signals) {
 		struct dma_fence *fence = host1x_fence_create(job->syncpt, job->syncpt_end, true);
 		if (IS_ERR(fence)) {
 			err = PTR_ERR(fence);
@@ -747,7 +949,7 @@ int tegra_drm_ioctl_channel_submit(struct drm_device *drm, void *data,
 			goto put_job;
 		}
 
-		drm_syncobj_replace_fence(syncobj, fence);
+		submit_signal(signals, num_signals, fence);
 		dma_fence_put(fence);
 	}
 
@@ -775,9 +977,8 @@ put_bo:
 	gather_bo_put(&bo->base);
 put_in_fence:
 	dma_fence_put(in_fence);
+	submit_put_signals(signals, num_signals);
 unlock:
-	if (syncobj)
-		drm_syncobj_put(syncobj);
 	if (active_memctx)
 		host1x_memory_context_inactive(active_memctx);
 

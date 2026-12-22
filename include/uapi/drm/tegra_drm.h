@@ -669,6 +669,13 @@ struct drm_tegra_gem_get_flags {
  */
 #define DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT (1 << 0)
 
+/*
+ * DRM_TEGRA_CHANNEL_CAP_SYNCOBJS: If set, DRM_IOCTL_TEGRA_CHANNEL_SUBMIT
+ * takes the `syncobj_waits_ptr` and `syncobj_signals_ptr` arrays. Kernels
+ * without it ignore them.
+ */
+#define DRM_TEGRA_CHANNEL_CAP_SYNCOBJS (1 << 1)
+
 struct drm_tegra_channel_open {
 	/**
 	 * @host1x_class: [in]
@@ -932,6 +939,33 @@ struct drm_tegra_submit_syncpt {
 	__u32 value;
 };
 
+/**
+ * struct drm_tegra_submit_syncobj - a syncobj a job waits for or signals
+ */
+struct drm_tegra_submit_syncobj {
+	/**
+	 * @handle: [in]
+	 *
+	 * Handle of the syncobj.
+	 */
+	__u32 handle;
+
+	/**
+	 * @flags: [in]
+	 *
+	 * Must be zero.
+	 */
+	__u32 flags;
+
+	/**
+	 * @point: [in]
+	 *
+	 * Point on the syncobj's timeline, or zero for a binary syncobj. A
+	 * wait at zero on a timeline syncobj waits for its latest point.
+	 */
+	__u64 point;
+};
+
 struct drm_tegra_channel_submit {
 	/**
 	 * @context: [in]
@@ -1005,6 +1039,41 @@ struct drm_tegra_channel_submit {
 	 * Information about the syncpoint the job will increment.
 	 */
 	struct drm_tegra_submit_syncpt syncpt;
+
+	/**
+	 * @num_syncobj_waits: [in]
+	 *
+	 * Number of elements in the `syncobj_waits_ptr` array.
+	 */
+	__u32 num_syncobj_waits;
+
+	/**
+	 * @num_syncobj_signals: [in]
+	 *
+	 * Number of elements in the `syncobj_signals_ptr` array.
+	 */
+	__u32 num_syncobj_signals;
+
+	/**
+	 * @syncobj_waits_ptr: [in]
+	 *
+	 * Pointer to an array of drm_tegra_submit_syncobj structures, the
+	 * syncobj points that will be waited for before the job executes, in
+	 * addition to `syncobj_in`. Each point must have a fence already.
+	 * Only read if the channel has DRM_TEGRA_CHANNEL_CAP_SYNCOBJS.
+	 */
+	__u64 syncobj_waits_ptr;
+
+	/**
+	 * @syncobj_signals_ptr: [in]
+	 *
+	 * Pointer to an array of drm_tegra_submit_syncobj structures, the
+	 * syncobj points that get the job's completion fence, in addition to
+	 * `syncobj_out`. A binary syncobj has its fence replaced; a timeline
+	 * point is added to its syncobj. Only read if the channel has
+	 * DRM_TEGRA_CHANNEL_CAP_SYNCOBJS.
+	 */
+	__u64 syncobj_signals_ptr;
 };
 
 struct drm_tegra_syncpoint_allocate {

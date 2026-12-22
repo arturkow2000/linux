@@ -167,7 +167,7 @@ int tegra_drm_ioctl_channel_open(struct drm_device *drm, void *data, struct drm_
 	xa_init_flags(&context->mappings, XA_FLAGS_ALLOC1);
 
 	args->version = client->version;
-	args->capabilities = 0;
+	args->capabilities = DRM_TEGRA_CHANNEL_CAP_SYNCOBJS;
 
 	if (device_get_dma_attr(client->base.dev) == DEV_DMA_COHERENT)
 		args->capabilities |= DRM_TEGRA_CHANNEL_CAP_CACHE_COHERENT;
