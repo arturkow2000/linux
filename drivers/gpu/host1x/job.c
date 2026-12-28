@@ -225,6 +225,20 @@ static int pin_job(struct host1x *host, struct host1x_job *job)
 
 		g = &job->cmds[i].gather;
 
+		/*
+		 * Gathers often share a BO, e.g. all of a job submitted through
+		 * the channel UAPI. Map it once: each mapping writes the whole
+		 * BO back from the CPU caches.
+		 */
+		for (j = 0; j < i; j++)
+			if (!job->cmds[j].is_wait && job->cmds[j].gather.bo == g->bo)
+				break;
+
+		if (j < i) {
+			job->gather_addr_phys[i] = job->gather_addr_phys[j];
+			continue;
+		}
+
 		g->bo = host1x_bo_get(g->bo);
 		if (!g->bo) {
 			err = -EINVAL;
