@@ -12,6 +12,7 @@
 #include <linux/nospec.h>
 #include <linux/pm_runtime.h>
 #include <linux/scatterlist.h>
+#include <linux/sizes.h>
 #include <linux/slab.h>
 
 #include <drm/drm_drv.h>
@@ -37,7 +38,17 @@ struct gather_bo {
 	u32 *gather_data;
 	dma_addr_t gather_data_dma;
 	size_t gather_data_words;
+	/* gather_data is from kmalloc(), not dma_alloc_attrs() */
+	bool kmalloced;
 };
+
+/*
+ * Gather data up to this size comes from kmalloc(): cached memory, which is
+ * quick to allocate and for the firewall to read, mapped to the engine when
+ * pinned. dma_alloc_attrs() takes it from CMA when there is no IOMMU, with a
+ * costly contiguous range allocation for every job.
+ */
+#define GATHER_KMALLOC_MAX SZ_64K
 
 static struct host1x_bo *gather_bo_get(struct host1x_bo *host_bo)
 {
@@ -52,8 +63,11 @@ static void gather_bo_release(struct kref *ref)
 {
 	struct gather_bo *bo = container_of(ref, struct gather_bo, ref);
 
-	dma_free_attrs(bo->dev, bo->gather_data_words * 4, bo->gather_data, bo->gather_data_dma,
-		       0);
+	if (bo->kmalloced)
+		kfree(bo->gather_data);
+	else
+		dma_free_attrs(bo->dev, bo->gather_data_words * 4, bo->gather_data,
+			       bo->gather_data_dma, 0);
 	kfree(bo);
 }
 
@@ -86,8 +100,15 @@ gather_bo_pin(struct device *dev, struct host1x_bo *bo, enum dma_data_direction 
 		goto free;
 	}
 
-	err = dma_get_sgtable(gather->dev, map->sgt, gather->gather_data, gather->gather_data_dma,
-			      gather->gather_data_words * 4);
+	if (gather->kmalloced) {
+		err = sg_alloc_table(map->sgt, 1, GFP_KERNEL);
+		if (!err)
+			sg_set_buf(map->sgt->sgl, gather->gather_data,
+				   gather->gather_data_words * 4);
+	} else {
+		err = dma_get_sgtable(gather->dev, map->sgt, gather->gather_data,
+				      gather->gather_data_dma, gather->gather_data_words * 4);
+	}
 	if (err)
 		goto free_sgt;
 
@@ -202,8 +223,14 @@ static int submit_copy_gather_data(struct gather_bo **pbo, struct device *dev,
 	kref_init(&bo->ref);
 	bo->dev = dev;
 
-	bo->gather_data = dma_alloc_attrs(dev, copy_len, &bo->gather_data_dma,
-					  GFP_KERNEL | __GFP_NOWARN, 0);
+	if (copy_len <= GATHER_KMALLOC_MAX) {
+		bo->gather_data = kmalloc(copy_len, GFP_KERNEL | __GFP_NOWARN |
+					  __GFP_NORETRY);
+		bo->kmalloced = bo->gather_data;
+	}
+	if (!bo->gather_data)
+		bo->gather_data = dma_alloc_attrs(dev, copy_len, &bo->gather_data_dma,
+						  GFP_KERNEL | __GFP_NOWARN, 0);
 	if (!bo->gather_data) {
 		SUBMIT_ERR(context, "failed to allocate memory for gather data");
 		kfree(bo);
@@ -212,8 +239,8 @@ static int submit_copy_gather_data(struct gather_bo **pbo, struct device *dev,
 
 	if (copy_from_user(bo->gather_data, u64_to_user_ptr(args->gather_data_ptr), copy_len)) {
 		SUBMIT_ERR(context, "failed to copy gather data from userspace");
-		dma_free_attrs(dev, copy_len, bo->gather_data, bo->gather_data_dma, 0);
-		kfree(bo);
+		bo->gather_data_words = args->gather_data_words;
+		gather_bo_release(&bo->ref);
 		return -EFAULT;
 	}
 
