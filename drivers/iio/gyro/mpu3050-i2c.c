@@ -80,7 +80,17 @@ static int mpu3050_i2c_probe(struct i2c_client *client)
 	else {
 		mpu3050->i2cmux->priv = mpu3050;
 		/* Ignore failure, not critical */
-		i2c_mux_add_adapter(mpu3050->i2cmux, 0, 0);
+		ret = i2c_mux_add_adapter(mpu3050->i2cmux, 0, 0);
+		/*
+		 * The mux adapter is a child of the parent adapter, not of
+		 * this device: make the devices behind the gate suspend
+		 * before and resume after it, while it can open the gate.
+		 */
+		if (!ret &&
+		    !device_link_add(&mpu3050->i2cmux->adapter[0]->dev,
+				     &client->dev, DL_FLAG_STATELESS))
+			dev_warn(&client->dev,
+				 "failed to link the I2C mux adapter\n");
 	}
 
 	return 0;
