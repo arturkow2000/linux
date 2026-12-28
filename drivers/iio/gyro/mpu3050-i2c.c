@@ -18,8 +18,18 @@ static int mpu3050_i2c_bypass_select(struct i2c_mux_core *mux, u32 chan_id)
 {
 	struct mpu3050 *mpu3050 = i2c_mux_priv(mux);
 
-	/* Just power up the device, that is all that is needed */
-	return pm_runtime_resume_and_get(mpu3050->dev);
+	int ret;
+
+	/*
+	 * Just power up the device, that is all that is needed. The I2C mux
+	 * core calls deselect even when select fails, so keep the reference
+	 * on failure too: deselect drops it.
+	 */
+	ret = pm_runtime_get_sync(mpu3050->dev);
+	if (ret < 0)
+		return ret;
+
+	return 0;
 }
 
 static int mpu3050_i2c_bypass_deselect(struct i2c_mux_core *mux, u32 chan_id)
