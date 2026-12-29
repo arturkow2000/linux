@@ -283,6 +283,17 @@ int tegra_drm_ioctl_channel_map(struct drm_device *drm, void *data, struct drm_f
 			goto put_gem;
 		}
 
+		/*
+		 * The engine gets a single address for the whole buffer, so
+		 * refuse a buffer that isn't contiguous in its address space,
+		 * such as an imported udmabuf without an IOMMU. The engine
+		 * would access whatever memory follows the first chunk.
+		 */
+		if (mapping->bo_map->chunks > 1) {
+			err = -EINVAL;
+			goto unpin;
+		}
+
 		mapping->iova = mapping->bo_map->phys;
 		mapping->iova_end = mapping->iova + host1x_to_tegra_bo(mapping->bo)->gem.size;
 	}
