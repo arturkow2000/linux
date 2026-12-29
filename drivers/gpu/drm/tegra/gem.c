@@ -57,6 +57,17 @@ static void tegra_bo_put(struct host1x_bo *bo)
 	drm_gem_object_put(&obj->gem);
 }
 
+/*
+ * Memory from dma_alloc_wc() is coherent DMA memory: the CPU only accesses
+ * it through write-combined mappings, so mapping it for an engine needs no
+ * cache maintenance. Without an IOMMU that maintenance covers the whole
+ * buffer, L2 included, for every mapping.
+ */
+static unsigned long tegra_bo_dma_attrs(struct tegra_bo *obj)
+{
+	return obj->vaddr ? DMA_ATTR_SKIP_CPU_SYNC : 0;
+}
+
 static struct host1x_bo_mapping *tegra_bo_pin(struct device *dev, struct host1x_bo *bo,
 					      enum dma_data_direction direction)
 {
@@ -130,7 +141,7 @@ static struct host1x_bo_mapping *tegra_bo_pin(struct device *dev, struct host1x_
 			goto free;
 	}
 
-	err = dma_map_sgtable(dev, map->sgt, direction, 0);
+	err = dma_map_sgtable(dev, map->sgt, direction, tegra_bo_dma_attrs(obj));
 	if (err)
 		goto free_sgt;
 
@@ -166,7 +177,10 @@ static void tegra_bo_unpin(struct host1x_bo_mapping *map)
 						  map->direction);
 		dma_buf_detach(map->attach->dmabuf, map->attach);
 	} else {
-		dma_unmap_sgtable(map->dev, map->sgt, map->direction, 0);
+		struct tegra_bo *obj = host1x_to_tegra_bo(map->bo);
+
+		dma_unmap_sgtable(map->dev, map->sgt, map->direction,
+				  tegra_bo_dma_attrs(obj));
 		sg_free_table(map->sgt);
 		kfree(map->sgt);
 	}
