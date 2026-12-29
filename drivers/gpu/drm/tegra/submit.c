@@ -178,7 +178,8 @@ tegra_drm_mapping_get(struct tegra_drm_context *context, u32 id)
 	return mapping;
 }
 
-static void *alloc_copy_user_array(void __user *from, size_t count, size_t size)
+static void *alloc_copy_user_array(void __user *from, size_t count, size_t size,
+				   size_t max_len)
 {
 	size_t copy_len;
 	void *data;
@@ -186,7 +187,7 @@ static void *alloc_copy_user_array(void __user *from, size_t count, size_t size)
 	if (check_mul_overflow(count, size, &copy_len))
 		return ERR_PTR(-EINVAL);
 
-	if (copy_len > 0x4000)
+	if (copy_len > max_len)
 		return ERR_PTR(-E2BIG);
 
 	data = vmemdup_user(from, copy_len);
@@ -294,10 +295,21 @@ static int submit_process_bufs(struct tegra_drm_context *context, struct gather_
 	int err;
 	u32 i;
 
+	/*
+	 * Each buf patches a word of the gather data, which is allocated
+	 * already, so that bounds the bufs array instead of a fixed size.
+	 */
+	if (args->num_bufs > args->gather_data_words) {
+		SUBMIT_ERR(context, "more bufs (%u) than gather data words (%u)",
+			   args->num_bufs, args->gather_data_words);
+		return -EINVAL;
+	}
+
 	bufs = alloc_copy_user_array(u64_to_user_ptr(args->bufs_ptr), args->num_bufs,
-				     sizeof(*bufs));
+				     sizeof(*bufs), SIZE_MAX);
 	if (IS_ERR(bufs)) {
-		SUBMIT_ERR(context, "failed to copy bufs array from userspace");
+		SUBMIT_ERR(context, "failed to copy bufs array from userspace: %pe",
+			   bufs);
 		return PTR_ERR(bufs);
 	}
 
@@ -499,7 +511,7 @@ submit_create_job(struct tegra_drm_context *context, struct gather_bo *bo,
 	class = context->client->base.class;
 
 	cmds = alloc_copy_user_array(u64_to_user_ptr(args->cmds_ptr), args->num_cmds,
-				     sizeof(*cmds));
+				     sizeof(*cmds), SZ_16K);
 	if (IS_ERR(cmds)) {
 		SUBMIT_ERR(context, "failed to copy cmds array from userspace");
 		return ERR_CAST(cmds);
@@ -618,7 +630,7 @@ static int submit_get_in_fence(struct tegra_drm_context *context, struct drm_fil
 
 	if (args->num_syncobj_waits) {
 		waits = alloc_copy_user_array(u64_to_user_ptr(args->syncobj_waits_ptr),
-					      args->num_syncobj_waits, sizeof(*waits));
+					      args->num_syncobj_waits, sizeof(*waits), SZ_16K);
 		if (IS_ERR(waits)) {
 			SUBMIT_ERR(context, "failed to copy syncobj waits from userspace");
 			return PTR_ERR(waits);
@@ -717,7 +729,8 @@ submit_get_signals(struct tegra_drm_context *context, struct drm_file *file,
 
 	if (args->num_syncobj_signals) {
 		syncobjs = alloc_copy_user_array(u64_to_user_ptr(args->syncobj_signals_ptr),
-						 args->num_syncobj_signals, sizeof(*syncobjs));
+						 args->num_syncobj_signals, sizeof(*syncobjs),
+						 SZ_16K);
 		if (IS_ERR(syncobjs)) {
 			SUBMIT_ERR(context, "failed to copy syncobj signals from userspace");
 			return ERR_CAST(syncobjs);
