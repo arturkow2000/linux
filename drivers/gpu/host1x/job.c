@@ -101,6 +101,9 @@ static void job_free(struct kref *ref)
 	if (job->syncpt)
 		host1x_syncpt_put(job->syncpt);
 
+	/* the job is done with their hardware syncpoints */
+	host1x_job_unpin_vsyncpts(job);
+
 	if (job->hwctx)
 		host1x_hwctx_put(job->hwctx);
 

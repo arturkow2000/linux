@@ -12,6 +12,7 @@ host1x-y = \
 	tegra114-mipi.o \
 	fence.o \
 	hwctx.o \
+	vsyncpt.o \
 	hw/host1x01.o \
 	hw/host1x02.o \
 	hw/host1x04.o \

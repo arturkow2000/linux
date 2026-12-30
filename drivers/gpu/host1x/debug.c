@@ -75,6 +75,19 @@ static int show_channel(struct host1x_channel *ch, void *data, bool show_fifo)
 	return 0;
 }
 
+static void show_vsyncpt(void *data, u32 id, const char *name, int hw,
+			 u32 value, unsigned int pins)
+{
+	struct output *o = data;
+
+	if (hw < 0)
+		host1x_debug_output(o, "virtual %u (%s) val %u unbound\n", id,
+				    name, value);
+	else
+		host1x_debug_output(o, "virtual %u (%s) val %u on %d (%u pins)\n",
+				    id, name, value, hw, pins);
+}
+
 static void show_syncpts(struct host1x *m, struct output *o, bool show_all)
 {
 	unsigned long irqflags;
@@ -108,6 +121,8 @@ static void show_syncpts(struct host1x *m, struct output *o, bool show_all)
 				    "id %u (%s) min %d max %d (%d waiters)\n",
 				    i, m->syncpt[i].name, min, max, waiters);
 	}
+
+	host1x_vsyncpt_show(m, show_vsyncpt, o);
 
 	for (i = 0; i < host1x_syncpt_nb_bases(m); i++) {
 		u32 base_val;

@@ -274,6 +274,24 @@ u32 host1x_syncpt_base_id(struct host1x_syncpt_base *base);
 void host1x_syncpt_release_vblank_reservation(struct host1x_client *client,
 					      u32 syncpt_id);
 
+/* virtual syncpoints, see drivers/gpu/host1x/vsyncpt.c */
+struct host1x_vsyncpt;
+
+bool host1x_vsyncpt_supported(struct host1x *host);
+struct host1x_vsyncpt *host1x_vsyncpt_alloc(struct host1x *host,
+					    const char *name);
+struct host1x_vsyncpt *host1x_vsyncpt_get_by_id(struct host1x *host, u32 id);
+struct host1x_vsyncpt *host1x_vsyncpt_get(struct host1x_vsyncpt *vsp);
+void host1x_vsyncpt_put(struct host1x_vsyncpt *vsp);
+u32 host1x_vsyncpt_id(struct host1x_vsyncpt *vsp);
+u32 host1x_vsyncpt_read(struct host1x_vsyncpt *vsp);
+int host1x_vsyncpt_incr(struct host1x_vsyncpt *vsp);
+int host1x_vsyncpt_wait(struct host1x_vsyncpt *vsp, u32 thresh, long timeout,
+			u32 *value);
+struct host1x_syncpt *host1x_vsyncpt_pin(struct host1x_vsyncpt *vsp);
+void host1x_vsyncpt_unpin(struct host1x_vsyncpt *vsp);
+bool host1x_syncpt_is_virtual(struct host1x_syncpt *sp);
+
 struct dma_fence *host1x_fence_create(struct host1x_syncpt *sp, u32 threshold,
 				      bool timeout);
 void host1x_fence_cancel(struct dma_fence *fence);
@@ -345,6 +363,11 @@ struct host1x_job {
 	u32 syncpt_incrs;
 	u32 syncpt_end;
 
+	/* Virtual syncpoints it keeps bound, see host1x_job_pin_vsyncpt() */
+	struct host1x_vsyncpt **vsyncpts;
+	unsigned int num_vsyncpts;
+	unsigned int max_vsyncpts;
+
 	/* Completion fence for job tracking */
 	struct dma_fence *fence;
 	struct dma_fence_cb fence_cb;
@@ -413,6 +436,9 @@ struct host1x_job *host1x_job_get(struct host1x_job *job);
 void host1x_job_put(struct host1x_job *job);
 int host1x_job_pin(struct host1x_job *job, struct device *dev);
 void host1x_job_unpin(struct host1x_job *job);
+struct host1x_syncpt *host1x_job_pin_vsyncpt(struct host1x_job *job,
+					     struct host1x_vsyncpt *vsp);
+int host1x_job_pin_syncpt_id(struct host1x_job *job, u32 id);
 
 /*
  * subdevice probe infrastructure

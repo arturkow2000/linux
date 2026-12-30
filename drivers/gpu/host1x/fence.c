@@ -156,9 +156,16 @@ struct dma_fence *host1x_fence_create(struct host1x_syncpt *sp, u32 threshold,
 	fence->timeout = timeout;
 
 	dma_fence_init(&fence->base, &host1x_syncpt_fence_ops, &sp->fences.lock,
-		       sp->fences.context, threshold);
+		       host1x_vsyncpt_fence_context(sp), threshold);
 
 	INIT_DELAYED_WORK(&fence->timeout_work, do_fence_timeout);
+
+	/*
+	 * The caller keeps a virtual syncpoint bound until the fence can
+	 * signal, but not after: it is signalled from the interrupt by then.
+	 */
+	if (READ_ONCE(sp->vsp))
+		dma_fence_enable_signaling(&fence->base);
 
 	return &fence->base;
 }

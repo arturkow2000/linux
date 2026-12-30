@@ -49,6 +49,11 @@ struct host1x_syncpt {
 	 * failure.
 	 */
 	bool locked;
+
+	/* held for virtual syncpoints, see vsyncpt.c */
+	bool is_virtual;
+	/* the one bound to it, under host->vsyncpt_lock */
+	struct host1x_vsyncpt *vsp;
 };
 
 /* Initialize sync point array  */
@@ -117,6 +122,21 @@ u32 host1x_syncpt_load_wait_base(struct host1x_syncpt *sp);
 
 /* Indicate future operations by incrementing the sync point max. */
 u32 host1x_syncpt_incr_max(struct host1x_syncpt *sp, u32 incrs);
+
+/* host1x_syncpt_alloc() without taking one from a virtual syncpoint. */
+struct host1x_syncpt *host1x_syncpt_alloc_unreclaimed(struct host1x *host,
+						      unsigned long flags,
+						      const char *name);
+
+u64 host1x_vsyncpt_fence_context(struct host1x_syncpt *sp);
+void host1x_vsyncpt_init(struct host1x *host);
+void host1x_vsyncpt_deinit(struct host1x *host);
+bool host1x_vsyncpt_reclaim(struct host1x *host);
+void host1x_job_unpin_vsyncpts(struct host1x_job *job);
+void host1x_vsyncpt_show(struct host1x *host,
+			 void (*show)(void *data, u32 id, const char *name,
+				      int hw, u32 value, unsigned int pins),
+			 void *data);
 
 /* Check if sync point id is valid. */
 static inline int host1x_syncpt_is_valid(struct host1x_syncpt *sp)

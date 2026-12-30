@@ -12,6 +12,7 @@
 #include <linux/irqreturn.h>
 #include <linux/platform_device.h>
 #include <linux/reset.h>
+#include <linux/xarray.h>
 
 #include "cdma.h"
 #include "channel.h"
@@ -161,6 +162,18 @@ struct host1x {
 	struct host1x_syncpt *nop_sp;
 
 	struct mutex syncpt_mutex;
+
+	/* virtual syncpoints by ID, see vsyncpt.c */
+	struct xarray vsyncpts;
+	/* binds and steals hardware syncpoints */
+	struct mutex vsyncpt_mutex;
+	/* pins, and which are bound */
+	spinlock_t vsyncpt_lock;
+	/* the bound ones, least recently pinned first */
+	struct list_head vsyncpt_lru;
+	/* binds waiting for a pin to go, and how many went */
+	wait_queue_head_t vsyncpt_wq;
+	atomic_t vsyncpt_unpins;
 
 	struct host1x_channel_list channel_list;
 	struct host1x_memory_context_list context_list;

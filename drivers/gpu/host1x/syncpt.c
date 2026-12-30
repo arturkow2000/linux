@@ -44,21 +44,9 @@ static void host1x_syncpt_base_free(struct host1x_syncpt_base *base)
 		base->requested = false;
 }
 
-/**
- * host1x_syncpt_alloc() - allocate a syncpoint
- * @host: host1x device data
- * @flags: bitfield of HOST1X_SYNCPT_* flags
- * @name: name for the syncpoint for use in debug prints
- *
- * Allocates a hardware syncpoint for the caller's use. The caller then has
- * the sole authority to mutate the syncpoint's value until it is freed again.
- *
- * If no free syncpoints are available, or a NULL name was specified, returns
- * NULL.
- */
-struct host1x_syncpt *host1x_syncpt_alloc(struct host1x *host,
-					  unsigned long flags,
-					  const char *name)
+struct host1x_syncpt *host1x_syncpt_alloc_unreclaimed(struct host1x *host,
+						      unsigned long flags,
+						      const char *name)
 {
 	struct host1x_syncpt *sp = host->syncpt + host->syncpt_base;
 	char *full_name;
@@ -103,6 +91,32 @@ free_base:
 unlock:
 	mutex_unlock(&host->syncpt_mutex);
 	return NULL;
+}
+
+/**
+ * host1x_syncpt_alloc() - allocate a syncpoint
+ * @host: host1x device data
+ * @flags: bitfield of HOST1X_SYNCPT_* flags
+ * @name: name for the syncpoint for use in debug prints
+ *
+ * Allocates a hardware syncpoint for the caller's use. The caller then has
+ * the sole authority to mutate the syncpoint's value until it is freed again.
+ * When all are taken, one held by an unpinned virtual syncpoint is freed.
+ *
+ * If no free syncpoints are available, or a NULL name was specified, returns
+ * NULL.
+ */
+struct host1x_syncpt *host1x_syncpt_alloc(struct host1x *host,
+					  unsigned long flags,
+					  const char *name)
+{
+	struct host1x_syncpt *sp;
+
+	do {
+		sp = host1x_syncpt_alloc_unreclaimed(host, flags, name);
+	} while (!sp && name && host1x_vsyncpt_reclaim(host));
+
+	return sp;
 }
 EXPORT_SYMBOL(host1x_syncpt_alloc);
 
@@ -313,6 +327,7 @@ int host1x_syncpt_init(struct host1x *host)
 		bases[i].id = i;
 
 	mutex_init(&host->syncpt_mutex);
+	host1x_vsyncpt_init(host);
 	host->syncpt = syncpt;
 	host->bases = bases;
 
@@ -357,6 +372,8 @@ static void syncpt_release(struct kref *ref)
 	atomic_set(&sp->max_val, host1x_syncpt_read(sp));
 
 	sp->locked = false;
+	sp->is_virtual = false;
+	sp->vsp = NULL;
 
 	host1x_syncpt_base_free(sp->base);
 	kfree(sp->name);
@@ -391,6 +408,8 @@ void host1x_syncpt_deinit(struct host1x *host)
 
 	for (i = 0; i < host->info->nb_pts; i++, sp++)
 		kfree(sp->name);
+
+	host1x_vsyncpt_deinit(host);
 }
 
 /**
