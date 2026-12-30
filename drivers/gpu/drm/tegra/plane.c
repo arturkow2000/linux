@@ -241,7 +241,7 @@ int tegra_plane_get_scanout_buffer(struct drm_plane *plane,
 
 	/*
 	 * Only buffers with a write-combined kernel mapping are supported
-	 * (DMA API allocations and the fbdev framebuffer). Drawing through
+	 * (the fbdev framebuffer). Drawing through
 	 * the cached linear mapping of shmem pages would need a cache clean,
 	 * which is not panic-safe.
 	 */

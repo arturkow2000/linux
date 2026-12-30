@@ -45,10 +45,8 @@ static void tegra_fbdev_fb_destroy(struct fb_info *info)
 	drm_fb_helper_fini(helper);
 
 	/* Undo the special mapping we made in fbdev probe. */
-	if (bo->pages) {
-		vunmap(bo->vaddr);
-		bo->vaddr = NULL;
-	}
+	vunmap(bo->vaddr);
+	bo->vaddr = NULL;
 
 	drm_client_buffer_delete(helper->buffer);
 	drm_client_release(&helper->client);
@@ -113,14 +111,11 @@ int tegra_fbdev_driver_fbdev_probe(struct drm_fb_helper *helper,
 
 	drm_fb_helper_fill_info(info, helper, sizes);
 
-	if (bo->pages) {
-		bo->vaddr = vmap(bo->pages, bo->num_pages, VM_MAP,
-				 pgprot_writecombine(PAGE_KERNEL));
-		if (!bo->vaddr) {
-			dev_err(drm->dev, "failed to vmap() framebuffer\n");
-			err = -ENOMEM;
-			goto err_drm_client_buffer_delete;
-		}
+	bo->vaddr = tegra_bo_vmap_wc(bo);
+	if (!bo->vaddr) {
+		dev_err(drm->dev, "failed to vmap() framebuffer\n");
+		err = -ENOMEM;
+		goto err_drm_client_buffer_delete;
 	}
 
 	info->flags |= FBINFO_VIRTFB;

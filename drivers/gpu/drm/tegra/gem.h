@@ -8,6 +8,7 @@
 #ifndef __HOST1X_GEM_H
 #define __HOST1X_GEM_H
 
+#include <linux/dma-mapping.h>
 #include <linux/host1x.h>
 
 #include <drm/drm.h>
@@ -37,7 +38,8 @@ struct tegra_bo_tiling {
  *
  * Buffer source  | Mapping API(*)  | Fields
  * ---------------+-----------------+---------------
- * Allocated here | DMA API         | iova (IOVA mapped to drm->dev), vaddr (CPU VA)
+ * Allocated here | DMA API         | iova (IOVA mapped to drm->dev),
+ *                                  | dma_cookie (no kernel mapping)
  *
  * Allocated here | IOMMU API       | pages/num_pages (Phys. memory), sgt (Mapped to drm->dev),
  *                                  | iova/size (Mapped to domain)
@@ -58,7 +60,10 @@ struct tegra_bo {
 	unsigned long flags;
 	struct sg_table *sgt;
 	dma_addr_t iova;
+	/* kernel mapping kept for fbdev, NULL for other buffers */
 	void *vaddr;
+	/* DMA API allocation, see TEGRA_BO_DMA_ATTRS */
+	void *dma_cookie;
 	struct dma_buf *dma_buf;
 
 	struct drm_mm_node *mm;
@@ -69,6 +74,13 @@ struct tegra_bo {
 
 	struct tegra_bo_tiling tiling;
 };
+
+/*
+ * Buffers allocated with the DMA API are write-combined and have no kernel
+ * mapping: one for every buffer would use up the vmalloc space on 32-bit
+ * systems. The kernel maps them while it accesses them.
+ */
+#define TEGRA_BO_DMA_ATTRS (DMA_ATTR_WRITE_COMBINE | DMA_ATTR_NO_KERNEL_MAPPING)
 
 static inline struct tegra_bo *to_tegra_bo(struct drm_gem_object *gem)
 {
@@ -88,6 +100,7 @@ struct tegra_bo *tegra_bo_create_with_handle(struct drm_file *file,
 					     unsigned long flags,
 					     u32 *handle);
 void tegra_bo_free_object(struct drm_gem_object *gem);
+void *tegra_bo_vmap_wc(struct tegra_bo *bo);
 int tegra_bo_dumb_create(struct drm_file *file, struct drm_device *drm,
 			 struct drm_mode_create_dumb *args);
 

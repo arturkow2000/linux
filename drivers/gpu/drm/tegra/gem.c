@@ -58,14 +58,14 @@ static void tegra_bo_put(struct host1x_bo *bo)
 }
 
 /*
- * Memory from dma_alloc_wc() is coherent DMA memory: the CPU only accesses
- * it through write-combined mappings, so mapping it for an engine needs no
+ * Memory from the DMA API is coherent DMA memory: the CPU only accesses it
+ * through write-combined mappings, so mapping it for an engine needs no
  * cache maintenance. Without an IOMMU that maintenance covers the whole
  * buffer, L2 included, for every mapping.
  */
 static unsigned long tegra_bo_dma_attrs(struct tegra_bo *obj)
 {
-	return obj->vaddr ? DMA_ATTR_SKIP_CPU_SYNC : 0;
+	return obj->dma_cookie ? DMA_ATTR_SKIP_CPU_SYNC : 0;
 }
 
 static struct host1x_bo_mapping *tegra_bo_pin(struct device *dev, struct host1x_bo *bo,
@@ -136,7 +136,9 @@ static struct host1x_bo_mapping *tegra_bo_pin(struct device *dev, struct host1x_
 		 * not imported, it had to be allocated with the DMA API, so
 		 * the DMA API helper can be used.
 		 */
-		err = dma_get_sgtable(dev, map->sgt, obj->vaddr, obj->iova, gem->size);
+		err = dma_get_sgtable_attrs(dev, map->sgt, obj->dma_cookie,
+					    obj->iova, gem->size,
+					    TEGRA_BO_DMA_ATTRS);
 		if (err < 0)
 			goto free;
 	}
@@ -188,6 +190,57 @@ static void tegra_bo_unpin(struct host1x_bo_mapping *map)
 	kfree(map);
 }
 
+/* Maps a buffer allocated with the DMA API, its pages contiguous. */
+static void *tegra_bo_vmap_dma(struct tegra_bo *bo)
+{
+	unsigned long i, count = bo->gem.size >> PAGE_SHIFT;
+	struct sg_table sgt;
+	struct page **pages;
+	unsigned long pfn;
+	void *vaddr = NULL;
+
+	if (dma_get_sgtable_attrs(bo->gem.dev->dev, &sgt, bo->dma_cookie,
+				  bo->iova, bo->gem.size, TEGRA_BO_DMA_ATTRS))
+		return NULL;
+
+	if (WARN_ON(sgt.orig_nents != 1))
+		goto free_sgt;
+
+	pages = kvmalloc_array(count, sizeof(*pages), GFP_KERNEL);
+	if (!pages)
+		goto free_sgt;
+
+	pfn = page_to_pfn(sg_page(sgt.sgl));
+	for (i = 0; i < count; i++)
+		pages[i] = pfn_to_page(pfn + i);
+
+	vaddr = vmap(pages, count, VM_MAP, pgprot_writecombine(PAGE_KERNEL));
+	kvfree(pages);
+
+free_sgt:
+	sg_free_table(&sgt);
+
+	return vaddr;
+}
+
+/**
+ * tegra_bo_vmap_wc() - map a buffer allocated here write-combined
+ * @bo: buffer, not imported
+ *
+ * Returns the mapping, to be released with vunmap(), or NULL.
+ */
+void *tegra_bo_vmap_wc(struct tegra_bo *bo)
+{
+	if (bo->pages)
+		return vmap(bo->pages, bo->num_pages, VM_MAP,
+			    pgprot_writecombine(PAGE_KERNEL));
+
+	if (bo->dma_cookie)
+		return tegra_bo_vmap_dma(bo);
+
+	return NULL;
+}
+
 static void *tegra_bo_mmap(struct host1x_bo *bo)
 {
 	struct tegra_bo *obj = host1x_to_tegra_bo(bo);
@@ -206,8 +259,7 @@ static void *tegra_bo_mmap(struct host1x_bo *bo)
 		return map.vaddr;
 	}
 
-	vaddr = vmap(obj->pages, obj->num_pages, VM_MAP,
-		     pgprot_writecombine(PAGE_KERNEL));
+	vaddr = tegra_bo_vmap_wc(obj);
 	if (!vaddr)
 		return ERR_PTR(-ENOMEM);
 
@@ -375,8 +427,9 @@ static void tegra_bo_free(struct drm_device *drm, struct tegra_bo *bo)
 		drm_gem_put_pages(&bo->gem, bo->pages, true, true);
 		sg_free_table(bo->sgt);
 		kfree(bo->sgt);
-	} else if (bo->vaddr) {
-		dma_free_wc(drm->dev, bo->gem.size, bo->vaddr, bo->iova);
+	} else if (bo->dma_cookie) {
+		dma_free_attrs(drm->dev, bo->gem.size, bo->dma_cookie, bo->iova,
+			       TEGRA_BO_DMA_ATTRS);
 	}
 }
 
@@ -428,9 +481,10 @@ static int tegra_bo_alloc(struct drm_device *drm, struct tegra_bo *bo)
 	} else {
 		size_t size = bo->gem.size;
 
-		bo->vaddr = dma_alloc_wc(drm->dev, size, &bo->iova,
-					 GFP_KERNEL | __GFP_NOWARN);
-		if (!bo->vaddr) {
+		bo->dma_cookie = dma_alloc_attrs(drm->dev, size, &bo->iova,
+						 GFP_KERNEL | __GFP_NOWARN,
+						 TEGRA_BO_DMA_ATTRS);
+		if (!bo->dma_cookie) {
 			dev_err(drm->dev,
 				"failed to allocate buffer of size %zu\n",
 				size);
@@ -645,8 +699,8 @@ int __tegra_gem_mmap(struct drm_gem_object *gem, struct vm_area_struct *vma)
 		vm_flags_clear(vma, VM_PFNMAP);
 		vma->vm_pgoff = 0;
 
-		err = dma_mmap_wc(gem->dev->dev, vma, bo->vaddr, bo->iova,
-				  gem->size);
+		err = dma_mmap_attrs(gem->dev->dev, vma, bo->dma_cookie,
+				     bo->iova, gem->size, TEGRA_BO_DMA_ATTRS);
 		if (err < 0) {
 			drm_gem_vm_close(vma);
 			return err;
@@ -695,8 +749,9 @@ tegra_gem_prime_map_dma_buf(struct dma_buf_attachment *attach,
 					      0, gem->size, GFP_KERNEL) < 0)
 			goto free;
 	} else {
-		if (dma_get_sgtable(attach->dev, sgt, bo->vaddr, bo->iova,
-				    gem->size) < 0)
+		if (dma_get_sgtable_attrs(attach->dev, sgt, bo->dma_cookie,
+					  bo->iova, gem->size,
+					  TEGRA_BO_DMA_ATTRS) < 0)
 			goto free;
 	}
 
