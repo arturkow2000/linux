@@ -367,9 +367,41 @@ done:
 	return err;
 }
 
-static int submit_get_syncpt(struct tegra_drm_context *context, struct host1x_job *job,
-			     struct xarray *syncpoints, struct drm_tegra_channel_submit *args)
+/**
+ * tegra_drm_job_map_syncpt() - the hardware syncpoint ID a job uses for an ID
+ * @syncpts: the job's syncpoints
+ * @id: syncpoint ID from userspace, replaced
+ *
+ * A virtual syncpoint of the file is kept bound for the job. Other IDs are of
+ * hardware syncpoints, as ever, but not of those moving between virtual ones.
+ */
+int tegra_drm_job_map_syncpt(struct tegra_drm_job_syncpts *syncpts, u32 *id)
 {
+	struct host1x_vsyncpt *vsp;
+	struct host1x_syncpt *sp;
+
+	vsp = xa_load(syncpts->vsyncpoints, *id);
+	if (vsp) {
+		sp = host1x_job_pin_vsyncpt(syncpts->job, vsp);
+		if (IS_ERR(sp))
+			return PTR_ERR(sp);
+
+		*id = host1x_syncpt_id(sp);
+		return 0;
+	}
+
+	sp = host1x_syncpt_get_by_id_noref(syncpts->host, *id);
+	if (sp && host1x_syncpt_is_virtual(sp))
+		return -EINVAL;
+
+	return 0;
+}
+
+static int submit_get_syncpt(struct tegra_drm_context *context, struct host1x_job *job,
+			     struct xarray *syncpoints, struct xarray *vsyncpoints,
+			     struct drm_tegra_channel_submit *args)
+{
+	struct host1x_vsyncpt *vsp;
 	struct host1x_syncpt *sp;
 
 	if (args->syncpt.flags) {
@@ -378,7 +410,18 @@ static int submit_get_syncpt(struct tegra_drm_context *context, struct host1x_jo
 	}
 
 	/* Syncpt ref will be dropped on job release */
-	sp = xa_load(syncpoints, args->syncpt.id);
+	vsp = xa_load(vsyncpoints, args->syncpt.id);
+	if (vsp) {
+		/* bound until the job is freed */
+		sp = host1x_job_pin_vsyncpt(job, vsp);
+		if (IS_ERR(sp)) {
+			SUBMIT_ERR(context, "no syncpoint left for virtual syncpoint %u",
+				   args->syncpt.id);
+			return PTR_ERR(sp);
+		}
+	} else {
+		sp = xa_load(syncpoints, args->syncpt.id);
+	}
 	if (!sp) {
 		SUBMIT_ERR(context, "syncpoint specified in syncpt was not allocated");
 		return -EINVAL;
@@ -432,10 +475,11 @@ static int submit_handle_in_fence(struct tegra_drm_context *context, struct host
 	return err;
 }
 
-static void submit_job_add_prefence(struct host1x_job *job, struct dma_fence *fence, u32 class)
+static int submit_job_add_prefence(struct host1x_job *job, struct dma_fence *fence, u32 class)
 {
 	struct dma_fence_unwrap iter;
 	struct dma_fence *f;
+	int err;
 
 	dma_fence_unwrap_for_each(f, &iter, fence) {
 		u32 id, threshold;
@@ -451,14 +495,26 @@ static void submit_job_add_prefence(struct host1x_job *job, struct dma_fence *fe
 			continue;
 		}
 
+		/* a virtual syncpoint's hardware one is ours until the job is done */
+		err = host1x_job_pin_syncpt_id(job, id);
+		if (err)
+			return err;
+
+		/* if it signalled since, the hardware syncpoint may have moved on */
+		if (dma_fence_is_signaled(f))
+			continue;
+
 		host1x_job_add_wait(job, id, threshold, false, class);
 	}
+
+	return 0;
 }
 
 static int submit_job_add_gather(struct host1x_job *job, struct tegra_drm_context *context,
 				 struct drm_tegra_submit_cmd_gather_uptr *cmd,
 				 struct gather_bo *bo, u32 *offset,
 				 struct tegra_drm_submit_data *job_data,
+				 struct tegra_drm_job_syncpts *syncpts,
 				 u32 *class)
 {
 	u32 next_offset;
@@ -485,7 +541,7 @@ static int submit_job_add_gather(struct host1x_job *job, struct tegra_drm_contex
 	}
 
 	if (tegra_drm_fw_validate(context->client, bo->gather_data, *offset,
-				  cmd->words, job_data, class)) {
+				  cmd->words, job_data, syncpts, class)) {
 		SUBMIT_ERR(context, "job was rejected by firewall");
 		return -EINVAL;
 	}
@@ -500,8 +556,10 @@ static int submit_job_add_gather(struct host1x_job *job, struct tegra_drm_contex
 static struct host1x_job *
 submit_create_job(struct tegra_drm_context *context, struct gather_bo *bo,
 		  struct drm_tegra_channel_submit *args, struct tegra_drm_submit_data *job_data,
-		  struct xarray *syncpoints, struct dma_fence *in_fence, u32 num_prefence_waits)
+		  struct tegra_drm_file *fpriv, struct dma_fence *in_fence,
+		  u32 num_prefence_waits)
 {
+	struct tegra_drm_job_syncpts syncpts;
 	struct drm_tegra_submit_cmd *cmds;
 	u32 i, gather_offset = 0, class;
 	struct host1x_job *job;
@@ -524,9 +582,13 @@ submit_create_job(struct tegra_drm_context *context, struct gather_bo *bo,
 		goto done;
 	}
 
-	err = submit_get_syncpt(context, job, syncpoints, args);
+	err = submit_get_syncpt(context, job, &fpriv->syncpoints, &fpriv->vsyncpoints, args);
 	if (err < 0)
 		goto free_job;
+
+	syncpts.host = dev_get_drvdata(context->client->base.host->parent);
+	syncpts.job = job;
+	syncpts.vsyncpoints = &fpriv->vsyncpoints;
 
 	job->client = &context->client->base;
 	job->class = context->client->base.class;
@@ -534,8 +596,13 @@ submit_create_job(struct tegra_drm_context *context, struct gather_bo *bo,
 	if (context->hwctx)
 		job->hwctx = host1x_hwctx_get(context->hwctx);
 
-	if (in_fence)
-		submit_job_add_prefence(job, in_fence, class);
+	if (in_fence) {
+		err = submit_job_add_prefence(job, in_fence, class);
+		if (err) {
+			SUBMIT_ERR(context, "failed to pin prefence syncpoints: %d", err);
+			goto free_job;
+		}
+	}
 
 	for (i = 0; i < args->num_cmds; i++) {
 		struct drm_tegra_submit_cmd *cmd = &cmds[i];
@@ -548,18 +615,26 @@ submit_create_job(struct tegra_drm_context *context, struct gather_bo *bo,
 
 		if (cmd->type == DRM_TEGRA_SUBMIT_CMD_GATHER_UPTR) {
 			err = submit_job_add_gather(job, context, &cmd->gather_uptr, bo,
-						    &gather_offset, job_data, &class);
+						    &gather_offset, job_data, &syncpts, &class);
 			if (err)
 				goto free_job;
 		} else if (cmd->type == DRM_TEGRA_SUBMIT_CMD_WAIT_SYNCPT) {
+			u32 id = cmd->wait_syncpt.id;
+
 			if (cmd->wait_syncpt.reserved[0] || cmd->wait_syncpt.reserved[1]) {
 				SUBMIT_ERR(context, "non-zero reserved value");
 				err = -EINVAL;
 				goto free_job;
 			}
 
-			host1x_job_add_wait(job, cmd->wait_syncpt.id, cmd->wait_syncpt.value,
-					    false, class);
+			err = tegra_drm_job_map_syncpt(&syncpts, &id);
+			if (err) {
+				SUBMIT_ERR(context, "invalid syncpoint %u in CMD_WAIT_SYNCPT",
+					   cmd->wait_syncpt.id);
+				goto free_job;
+			}
+
+			host1x_job_add_wait(job, id, cmd->wait_syncpt.value, false, class);
 		} else if (cmd->type == DRM_TEGRA_SUBMIT_CMD_WAIT_SYNCPT_RELATIVE) {
 			if (cmd->wait_syncpt.reserved[0] || cmd->wait_syncpt.reserved[1]) {
 				SUBMIT_ERR(context, "non-zero reserved value");
@@ -573,8 +648,8 @@ submit_create_job(struct tegra_drm_context *context, struct gather_bo *bo,
 				goto free_job;
 			}
 
-			host1x_job_add_wait(job, cmd->wait_syncpt.id, cmd->wait_syncpt.value,
-					    true, class);
+			host1x_job_add_wait(job, host1x_syncpt_id(job->syncpt),
+					    cmd->wait_syncpt.value, true, class);
 		} else {
 			SUBMIT_ERR(context, "unknown cmd type");
 			err = -EINVAL;
@@ -900,7 +975,7 @@ int tegra_drm_ioctl_channel_submit(struct drm_device *drm, void *data,
 		goto free_job_data;
 
 	/* Allocate host1x_job and add gathers and waits to it. */
-	job = submit_create_job(context, bo, args, job_data, &fpriv->syncpoints, in_fence,
+	job = submit_create_job(context, bo, args, job_data, fpriv, in_fence,
 				num_prefence_waits);
 	if (IS_ERR(job)) {
 		err = PTR_ERR(job);

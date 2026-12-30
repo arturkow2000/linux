@@ -7,6 +7,7 @@
 
 struct tegra_drm_firewall {
 	struct tegra_drm_submit_data *submit;
+	struct tegra_drm_job_syncpts *syncpts;
 	struct tegra_drm_client *client;
 	u32 *data;
 	u32 pos;
@@ -22,6 +23,52 @@ static int fw_next(struct tegra_drm_firewall *fw, u32 *word)
 		return -EINVAL;
 
 	*word = fw->data[fw->pos++];
+
+	return 0;
+}
+
+/* host1x class methods with a syncpoint ID, besides INCR_SYNCPT */
+#define FW_HOST1X_WAIT_SYNCPT		0x8
+#define FW_HOST1X_WAIT_SYNCPT_BASE	0x9
+#define FW_HOST1X_WAIT_SYNCPT_INCR	0xa
+#define FW_HOST1X_WAIT_SYNCPT_32	0x50
+
+/*
+ * Replaces the ID of a virtual syncpoint in a method's data with that of the
+ * hardware syncpoint it is bound to for the job. INCR_SYNCPT, at offset 0 of
+ * every class, has it in bits 7:0, like WAIT_SYNCPT_32; the other waits in
+ * bits 31:24.
+ */
+static int fw_map_syncpt(struct tegra_drm_firewall *fw, u32 offset, u32 *data,
+			 bool imm)
+{
+	unsigned int shift;
+	u32 id;
+	int err;
+
+	if (offset == 0) {
+		shift = 0;
+	} else if (fw->class != HOST1X_CLASS_HOST1X) {
+		return 0;
+	} else if (offset == FW_HOST1X_WAIT_SYNCPT_32) {
+		shift = 0;
+	} else if (offset >= FW_HOST1X_WAIT_SYNCPT &&
+		   offset <= FW_HOST1X_WAIT_SYNCPT_INCR) {
+		/* IMM's 16 bits hold none */
+		if (imm)
+			return 0;
+		shift = 24;
+	} else {
+		return 0;
+	}
+
+	id = (*data >> shift) & 0xff;
+
+	err = tegra_drm_job_map_syncpt(fw->syncpts, &id);
+	if (err)
+		return err;
+
+	*data = (*data & ~(0xffu << shift)) | id << shift;
 
 	return 0;
 }
@@ -47,6 +94,10 @@ static int fw_check_reg(struct tegra_drm_firewall *fw, u32 offset)
 	int err;
 
 	err = fw_next(fw, &word);
+	if (err)
+		return err;
+
+	err = fw_map_syncpt(fw, offset, &fw->data[fw->pos - 1], false);
 	if (err)
 		return err;
 
@@ -97,7 +148,16 @@ static int fw_check_regs_mask(struct tegra_drm_firewall *fw, u32 offset,
 
 static int fw_check_regs_imm(struct tegra_drm_firewall *fw, u32 offset)
 {
+	u32 *word = &fw->data[fw->pos - 1];
 	bool is_addr;
+	u32 imm;
+	int err;
+
+	imm = *word & 0xffff;
+	err = fw_map_syncpt(fw, offset, &imm, true);
+	if (err)
+		return err;
+	*word = (*word & ~0xffffu) | imm;
 
 	if (!fw->enforce || !fw->client->ops->is_addr_reg)
 		return 0;
@@ -148,10 +208,11 @@ enum {
 
 int tegra_drm_fw_validate(struct tegra_drm_client *client, u32 *data, u32 start,
 			  u32 words, struct tegra_drm_submit_data *submit,
-			  u32 *job_class)
+			  struct tegra_drm_job_syncpts *syncpts, u32 *job_class)
 {
 	struct tegra_drm_firewall fw = {
 		.submit = submit,
+		.syncpts = syncpts,
 		.client = client,
 		.data = data,
 		.pos = start,

@@ -22,6 +22,8 @@ struct tegra_drm_file {
 	/* New UAPI state */
 	struct xarray contexts;
 	struct xarray syncpoints;
+	/* virtual syncpoints, by ID */
+	struct xarray vsyncpoints;
 };
 
 struct tegra_drm_mapping {

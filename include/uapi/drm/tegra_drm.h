@@ -1076,6 +1076,15 @@ struct drm_tegra_channel_submit {
 	__u64 syncobj_signals_ptr;
 };
 
+/*
+ * A virtual syncpoint, bound to a hardware one only while jobs increment or
+ * wait for it, and while waited for from the CPU. Its ID is not below the
+ * number of hardware syncpoints. Jobs use it in their command streams like a
+ * hardware one, in INCR_SYNCPT of any class and the host1x class' syncpoint
+ * waits. Kernels that don't know the flag return a hardware syncpoint.
+ */
+#define DRM_TEGRA_SYNCPOINT_VIRTUAL (1 << 0)
+
 struct drm_tegra_syncpoint_allocate {
 	/**
 	 * @id: [out]
@@ -1083,7 +1092,13 @@ struct drm_tegra_syncpoint_allocate {
 	 * ID of allocated syncpoint.
 	 */
 	__u32 id;
-	__u32 padding;
+
+	/**
+	 * @flags: [in]
+	 *
+	 * DRM_TEGRA_SYNCPOINT_* flags.
+	 */
+	__u32 flags;
 };
 
 struct drm_tegra_syncpoint_free {

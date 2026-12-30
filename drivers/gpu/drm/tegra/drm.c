@@ -111,6 +111,7 @@ static int tegra_drm_open(struct drm_device *drm, struct drm_file *filp)
 	idr_init_base(&fpriv->legacy_contexts, 1);
 	xa_init_flags(&fpriv->contexts, XA_FLAGS_ALLOC1);
 	xa_init(&fpriv->syncpoints);
+	xa_init(&fpriv->vsyncpoints);
 	mutex_init(&fpriv->lock);
 	filp->driver_priv = fpriv;
 
@@ -317,6 +318,12 @@ int tegra_drm_submit(struct tegra_drm_context *context,
 		goto fail;
 	}
 
+	if (host1x_syncpt_is_virtual(sp)) {
+		host1x_syncpt_put(sp);
+		err = -ENOENT;
+		goto fail;
+	}
+
 	job->is_addr_reg = context->client->ops->is_addr_reg;
 	job->is_valid_class = context->client->ops->is_valid_class;
 	job->syncpt_incrs = syncpt.incrs;
@@ -390,10 +397,18 @@ static int tegra_syncpt_read(struct drm_device *drm, void *data,
 {
 	struct host1x *host = dev_get_drvdata(drm->dev->parent);
 	struct drm_tegra_syncpt_read *args = data;
+	struct host1x_vsyncpt *vsp;
 	struct host1x_syncpt *sp;
 
+	vsp = host1x_vsyncpt_get_by_id(host, args->id);
+	if (vsp) {
+		args->value = host1x_vsyncpt_read(vsp);
+		host1x_vsyncpt_put(vsp);
+		return 0;
+	}
+
 	sp = host1x_syncpt_get_by_id_noref(host, args->id);
-	if (!sp)
+	if (!sp || host1x_syncpt_is_virtual(sp))
 		return -EINVAL;
 
 	args->value = host1x_syncpt_read_min(sp);
@@ -405,10 +420,19 @@ static int tegra_syncpt_incr(struct drm_device *drm, void *data,
 {
 	struct host1x *host1x = dev_get_drvdata(drm->dev->parent);
 	struct drm_tegra_syncpt_incr *args = data;
+	struct host1x_vsyncpt *vsp;
 	struct host1x_syncpt *sp;
+	int err;
+
+	vsp = host1x_vsyncpt_get_by_id(host1x, args->id);
+	if (vsp) {
+		err = host1x_vsyncpt_incr(vsp);
+		host1x_vsyncpt_put(vsp);
+		return err;
+	}
 
 	sp = host1x_syncpt_get_by_id_noref(host1x, args->id);
-	if (!sp)
+	if (!sp || host1x_syncpt_is_virtual(sp))
 		return -EINVAL;
 
 	return host1x_syncpt_incr(sp);
@@ -419,10 +443,21 @@ static int tegra_syncpt_wait(struct drm_device *drm, void *data,
 {
 	struct host1x *host1x = dev_get_drvdata(drm->dev->parent);
 	struct drm_tegra_syncpt_wait *args = data;
+	struct host1x_vsyncpt *vsp;
 	struct host1x_syncpt *sp;
+	int err;
+
+	vsp = host1x_vsyncpt_get_by_id(host1x, args->id);
+	if (vsp) {
+		err = host1x_vsyncpt_wait(vsp, args->thresh,
+					  msecs_to_jiffies(args->timeout),
+					  &args->value);
+		host1x_vsyncpt_put(vsp);
+		return err;
+	}
 
 	sp = host1x_syncpt_get_by_id_noref(host1x, args->id);
-	if (!sp)
+	if (!sp || host1x_syncpt_is_virtual(sp))
 		return -EINVAL;
 
 	return host1x_syncpt_wait(sp, args->thresh,

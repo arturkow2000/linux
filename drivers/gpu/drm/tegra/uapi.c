@@ -60,6 +60,7 @@ static void tegra_drm_channel_context_close(struct tegra_drm_context *context)
 void tegra_drm_uapi_close_file(struct tegra_drm_file *file)
 {
 	struct tegra_drm_context *context;
+	struct host1x_vsyncpt *vsp;
 	struct host1x_syncpt *sp;
 	unsigned long id;
 
@@ -69,8 +70,12 @@ void tegra_drm_uapi_close_file(struct tegra_drm_file *file)
 	xa_for_each(&file->syncpoints, id, sp)
 		host1x_syncpt_put(sp);
 
+	xa_for_each(&file->vsyncpoints, id, vsp)
+		host1x_vsyncpt_put(vsp);
+
 	xa_destroy(&file->contexts);
 	xa_destroy(&file->syncpoints);
+	xa_destroy(&file->vsyncpoints);
 }
 
 static struct tegra_drm_client *tegra_drm_find_client(struct tegra_drm *tegra, u32 class)
@@ -352,11 +357,31 @@ int tegra_drm_ioctl_syncpoint_allocate(struct drm_device *drm, void *data, struc
 	struct host1x *host1x = tegra_drm_to_host1x(drm->dev_private);
 	struct tegra_drm_file *fpriv = file->driver_priv;
 	struct drm_tegra_syncpoint_allocate *args = data;
+	struct host1x_vsyncpt *vsp;
 	struct host1x_syncpt *sp;
 	int err;
 
-	if (args->id)
+	if (args->id || args->flags & ~DRM_TEGRA_SYNCPOINT_VIRTUAL)
 		return -EINVAL;
+
+	if (args->flags & DRM_TEGRA_SYNCPOINT_VIRTUAL) {
+		if (!host1x_vsyncpt_supported(host1x))
+			return -EOPNOTSUPP;
+
+		vsp = host1x_vsyncpt_alloc(host1x, current->comm);
+		if (!vsp)
+			return -EBUSY;
+
+		args->id = host1x_vsyncpt_id(vsp);
+
+		err = xa_insert(&fpriv->vsyncpoints, args->id, vsp, GFP_KERNEL);
+		if (err) {
+			host1x_vsyncpt_put(vsp);
+			return err;
+		}
+
+		return 0;
+	}
 
 	sp = host1x_syncpt_alloc(host1x, HOST1X_SYNCPT_CLIENT_MANAGED, current->comm);
 	if (!sp)
@@ -377,16 +402,20 @@ int tegra_drm_ioctl_syncpoint_free(struct drm_device *drm, void *data, struct dr
 {
 	struct tegra_drm_file *fpriv = file->driver_priv;
 	struct drm_tegra_syncpoint_allocate *args = data;
+	struct host1x_vsyncpt *vsp;
 	struct host1x_syncpt *sp;
 
 	mutex_lock(&fpriv->lock);
 	sp = xa_erase(&fpriv->syncpoints, args->id);
+	vsp = sp ? NULL : xa_erase(&fpriv->vsyncpoints, args->id);
 	mutex_unlock(&fpriv->lock);
 
-	if (!sp)
+	if (!sp && !vsp)
 		return -EINVAL;
 
+	/* jobs still running keep it until they are done */
 	host1x_syncpt_put(sp);
+	host1x_vsyncpt_put(vsp);
 
 	return 0;
 }
@@ -396,16 +425,26 @@ int tegra_drm_ioctl_syncpoint_wait(struct drm_device *drm, void *data, struct dr
 	struct host1x *host1x = tegra_drm_to_host1x(drm->dev_private);
 	struct drm_tegra_syncpoint_wait *args = data;
 	signed long timeout_jiffies;
+	struct host1x_vsyncpt *vsp;
 	struct host1x_syncpt *sp;
+	int err;
 
 	if (args->padding != 0)
 		return -EINVAL;
 
-	sp = host1x_syncpt_get_by_id_noref(host1x, args->id);
-	if (!sp)
-		return -EINVAL;
-
 	timeout_jiffies = drm_timeout_abs_to_jiffies(args->timeout_ns);
+
+	vsp = host1x_vsyncpt_get_by_id(host1x, args->id);
+	if (vsp) {
+		err = host1x_vsyncpt_wait(vsp, args->threshold, timeout_jiffies,
+					  &args->value);
+		host1x_vsyncpt_put(vsp);
+		return err;
+	}
+
+	sp = host1x_syncpt_get_by_id_noref(host1x, args->id);
+	if (!sp || host1x_syncpt_is_virtual(sp))
+		return -EINVAL;
 
 	return host1x_syncpt_wait(sp, args->threshold, timeout_jiffies, &args->value);
 }
