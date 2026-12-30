@@ -16,6 +16,7 @@
 #include <linux/slab.h>
 
 #include <drm/drm_drv.h>
+#include <drm/drm_exec.h>
 #include <drm/drm_file.h>
 #include <drm/drm_syncobj.h>
 
@@ -324,7 +325,8 @@ static int submit_process_bufs(struct tegra_drm_context *context, struct gather_
 		struct drm_tegra_submit_buf *buf = &bufs[i];
 		struct tegra_drm_mapping *mapping;
 
-		if (buf->flags & ~DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT) {
+		if (buf->flags & ~(DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT |
+				   DRM_TEGRA_SUBMIT_BUF_READ_ONLY)) {
 			SUBMIT_ERR(context, "invalid flag specified for buffer");
 			err = -EINVAL;
 			goto drop_refs;
@@ -901,6 +903,105 @@ static void release_job(struct host1x_job *job)
 	pm_runtime_put_autosuspend(client->base.dev);
 }
 
+static struct drm_gem_object *submit_gem(struct tegra_drm_used_mapping *used)
+{
+	return &host1x_to_tegra_bo(used->mapping->bo)->gem;
+}
+
+/*
+ * The GEM object of a buffer that other processes or devices can use, as
+ * decided when the job's buffers were locked: another thread may export it
+ * meanwhile.
+ */
+static struct drm_gem_object *submit_shared_gem(struct tegra_drm_used_mapping *used)
+{
+	return used->shared ? submit_gem(used) : NULL;
+}
+
+static bool submit_writes(struct tegra_drm_used_mapping *used)
+{
+	return !(used->flags & DRM_TEGRA_SUBMIT_BUF_READ_ONLY) &&
+	       used->mapping->bo_map->direction != DMA_TO_DEVICE;
+}
+
+/*
+ * Locks the reservation objects of the shared buffers of a job, with room
+ * for its fence, so that adding it after the submission can't fail. Sets
+ * *locked if @exec needs drm_exec_fini().
+ */
+static int submit_lock_shared_bufs(struct drm_exec *exec,
+				   struct tegra_drm_submit_data *job_data,
+				   bool *locked)
+{
+	struct tegra_drm_used_mapping *used = job_data->used_mappings;
+	u32 i, num = job_data->num_used_mappings;
+	struct drm_gem_object *gem;
+	bool any = false;
+	int err;
+
+	for (i = 0; i < num; i++) {
+		gem = submit_gem(&used[i]);
+		used[i].shared = READ_ONCE(gem->dma_buf) || drm_gem_is_imported(gem);
+		any |= used[i].shared;
+	}
+
+	if (!any)
+		return 0;
+
+	drm_exec_init(exec, DRM_EXEC_INTERRUPTIBLE_WAIT | DRM_EXEC_IGNORE_DUPLICATES, 0);
+	*locked = true;
+
+	drm_exec_until_all_locked(exec) {
+		for (i = 0; i < num; i++) {
+			gem = submit_shared_gem(&used[i]);
+			if (!gem)
+				continue;
+
+			err = drm_exec_prepare_obj(exec, gem, 1);
+			drm_exec_retry_on_contention(exec);
+			if (err)
+				return err;
+		}
+	}
+
+	return 0;
+}
+
+/* Adds a job's fence to its shared buffers, locked before the submission. */
+static void submit_add_fence(struct tegra_drm_submit_data *job_data,
+			     struct dma_fence *fence)
+{
+	struct tegra_drm_used_mapping *used = job_data->used_mappings;
+	u32 i, j, num = job_data->num_used_mappings;
+	enum dma_resv_usage usage;
+	struct drm_gem_object *gem;
+
+	for (i = 0; i < num; i++) {
+		gem = submit_shared_gem(&used[i]);
+		if (!gem)
+			continue;
+
+		/* once per buffer, as a write if any of its bufs writes */
+		for (j = 0; j < i; j++)
+			if (submit_shared_gem(&used[j]) == gem)
+				break;
+
+		if (j < i)
+			continue;
+
+		usage = DMA_RESV_USAGE_READ;
+
+		for (j = i; j < num; j++) {
+			if (submit_shared_gem(&used[j]) == gem && submit_writes(&used[j])) {
+				usage = DMA_RESV_USAGE_WRITE;
+				break;
+			}
+		}
+
+		dma_resv_add_fence(gem->resv, fence, usage);
+	}
+}
+
 int tegra_drm_ioctl_channel_submit(struct drm_device *drm, void *data,
 				   struct drm_file *file)
 {
@@ -912,7 +1013,9 @@ int tegra_drm_ioctl_channel_submit(struct drm_device *drm, void *data,
 	struct submit_signal *signals = NULL;
 	struct dma_fence *in_fence = NULL;
 	struct tegra_drm_context *context;
+	bool shared_locked = false;
 	u32 num_prefence_waits = 0;
+	struct drm_exec exec;
 	u32 num_signals = 0;
 	struct host1x_job *job;
 	struct gather_bo *bo;
@@ -1029,6 +1132,13 @@ int tegra_drm_ioctl_channel_submit(struct drm_device *drm, void *data,
 			job->engine_fallback_streamid = TEGRA_STREAM_ID_BYPASS;
 	}
 
+	err = submit_lock_shared_bufs(&exec, job_data, &shared_locked);
+	if (err) {
+		if (err != -ERESTARTSYS)
+			SUBMIT_ERR(context, "failed to lock shared buffers: %d", err);
+		goto put_memory_context;
+	}
+
 	/* Boot engine. */
 	err = pm_runtime_resume_and_get(context->client->base.dev);
 	if (err < 0) {
@@ -1056,7 +1166,7 @@ int tegra_drm_ioctl_channel_submit(struct drm_device *drm, void *data,
 	/* Return postfences to userspace and add fences to DMA reservations. */
 	args->syncpt.value = job->syncpt_end;
 
-	if (signals) {
+	if (signals || shared_locked) {
 		struct dma_fence *fence = host1x_fence_create(job->syncpt, job->syncpt_end, true);
 		if (IS_ERR(fence)) {
 			err = PTR_ERR(fence);
@@ -1064,7 +1174,12 @@ int tegra_drm_ioctl_channel_submit(struct drm_device *drm, void *data,
 			goto put_job;
 		}
 
-		submit_signal(signals, num_signals, fence);
+		if (shared_locked)
+			submit_add_fence(job->user_data, fence);
+
+		if (signals)
+			submit_signal(signals, num_signals, fence);
+
 		dma_fence_put(fence);
 	}
 
@@ -1078,6 +1193,9 @@ put_memory_context:
 unpin_job:
 	host1x_job_unpin(job);
 put_job:
+	if (shared_locked)
+		drm_exec_fini(&exec);
+
 	host1x_job_put(job);
 free_job_data:
 	if (job_data && job_data->used_mappings) {

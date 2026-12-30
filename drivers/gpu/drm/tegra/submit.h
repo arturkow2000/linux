@@ -7,6 +7,8 @@
 struct tegra_drm_used_mapping {
 	struct tegra_drm_mapping *mapping;
 	u32 flags;
+	/* exported or imported when the job was locked, gets its fence */
+	bool shared;
 };
 
 struct tegra_drm_submit_data {

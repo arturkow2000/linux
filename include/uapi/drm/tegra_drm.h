@@ -796,6 +796,14 @@ struct drm_tegra_channel_unmap {
  */
 #define DRM_TEGRA_SUBMIT_RELOC_SECTOR_LAYOUT (1 << 0)
 
+/*
+ * The job only reads the buffer. Jobs add their fence to the reservation
+ * objects of the shared (exported or imported) buffers they use, as a write
+ * unless all of their bufs of a buffer have this flag or it is mapped for
+ * reading only. Jobs don't wait for the fences there.
+ */
+#define DRM_TEGRA_SUBMIT_BUF_READ_ONLY (1 << 1)
+
 struct drm_tegra_submit_buf {
 	/**
 	 * @mapping: [in]
