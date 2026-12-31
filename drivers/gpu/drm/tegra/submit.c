@@ -421,6 +421,14 @@ static int submit_get_syncpt(struct tegra_drm_context *context, struct host1x_jo
 				   args->syncpt.id);
 			return PTR_ERR(sp);
 		}
+
+		/*
+		 * Users of virtual syncpoints wait for syncpoint values, not
+		 * for fences: a job that times out must still reach its end
+		 * value, as with the legacy submit, rather than lock the
+		 * syncpoint and leave them waiting forever.
+		 */
+		job->syncpt_recovery = true;
 	} else {
 		sp = xa_load(syncpoints, args->syncpt.id);
 	}
