@@ -967,6 +967,80 @@ static int submit_lock_shared_bufs(struct drm_exec *exec,
 	return 0;
 }
 
+/*
+ * Merges into *fence the unsignalled fences of the shared buffers of a job,
+ * locked: of their writers for the buffers it only reads, of all their users
+ * for those it writes. Nothing else orders the job after those of other
+ * channels, of other processes too, e.g. a compositor's 3D job after a
+ * client's 2D job.
+ */
+static int submit_get_implicit_fence(struct tegra_drm_submit_data *job_data,
+				     struct dma_fence **fence)
+{
+	struct tegra_drm_used_mapping *used = job_data->used_mappings;
+	u32 i, num = job_data->num_used_mappings;
+	unsigned int count = 0, max = 0, own;
+	struct dma_fence_unwrap *cursors;
+	struct dma_resv_iter cursor;
+	struct dma_fence **fences;
+	struct drm_gem_object *gem;
+	struct dma_fence *f;
+	int err = 0;
+
+	for (i = 0; i < num; i++) {
+		gem = submit_shared_gem(&used[i]);
+		if (!gem)
+			continue;
+
+		dma_resv_for_each_fence(&cursor, gem->resv,
+					dma_resv_usage_rw(submit_writes(&used[i])), f)
+			max++;
+	}
+
+	if (!max)
+		return 0;
+
+	own = *fence ? 1 : 0;
+	max += own;
+
+	fences = kmalloc_array(max, sizeof(*fences), GFP_KERNEL);
+	cursors = kmalloc_array(max, sizeof(*cursors), GFP_KERNEL);
+	if (!fences || !cursors) {
+		kfree(fences);
+		kfree(cursors);
+		return -ENOMEM;
+	}
+
+	if (*fence)
+		fences[count++] = *fence;
+
+	for (i = 0; i < num; i++) {
+		gem = submit_shared_gem(&used[i]);
+		if (!gem)
+			continue;
+
+		dma_resv_for_each_fence(&cursor, gem->resv,
+					dma_resv_usage_rw(submit_writes(&used[i])), f)
+			if (!dma_fence_is_signaled(f))
+				fences[count++] = f;
+	}
+
+	if (count > own) {
+		f = __dma_fence_unwrap_merge(count, fences, cursors);
+		if (f) {
+			dma_fence_put(*fence);
+			*fence = f;
+		} else {
+			err = -ENOMEM;
+		}
+	}
+
+	kfree(fences);
+	kfree(cursors);
+
+	return err;
+}
+
 /* Adds a job's fence to its shared buffers, locked before the submission. */
 static void submit_add_fence(struct tegra_drm_submit_data *job_data,
 			     struct dma_fence *fence)
@@ -1047,12 +1121,6 @@ int tegra_drm_ioctl_channel_submit(struct drm_device *drm, void *data,
 	if (err)
 		goto unlock;
 
-	if (in_fence) {
-		err = submit_handle_in_fence(context, host1x, in_fence, &num_prefence_waits);
-		if (err)
-			goto put_in_fence;
-	}
-
 	signals = submit_get_signals(context, file, args, &num_signals);
 	if (IS_ERR(signals)) {
 		err = PTR_ERR(signals);
@@ -1076,6 +1144,27 @@ int tegra_drm_ioctl_channel_submit(struct drm_device *drm, void *data,
 	err = submit_process_bufs(context, bo, args, job_data);
 	if (err)
 		goto free_job_data;
+
+	err = submit_lock_shared_bufs(&exec, job_data, &shared_locked);
+	if (err) {
+		if (err != -ERESTARTSYS)
+			SUBMIT_ERR(context, "failed to lock shared buffers: %d", err);
+		goto free_job_data;
+	}
+
+	if (shared_locked) {
+		err = submit_get_implicit_fence(job_data, &in_fence);
+		if (err) {
+			SUBMIT_ERR(context, "failed to get shared buffers' fences: %d", err);
+			goto free_job_data;
+		}
+	}
+
+	if (in_fence) {
+		err = submit_handle_in_fence(context, host1x, in_fence, &num_prefence_waits);
+		if (err)
+			goto free_job_data;
+	}
 
 	/* Allocate host1x_job and add gathers and waits to it. */
 	job = submit_create_job(context, bo, args, job_data, fpriv, in_fence,
@@ -1132,13 +1221,6 @@ int tegra_drm_ioctl_channel_submit(struct drm_device *drm, void *data,
 			job->engine_fallback_streamid = TEGRA_STREAM_ID_BYPASS;
 	}
 
-	err = submit_lock_shared_bufs(&exec, job_data, &shared_locked);
-	if (err) {
-		if (err != -ERESTARTSYS)
-			SUBMIT_ERR(context, "failed to lock shared buffers: %d", err);
-		goto put_memory_context;
-	}
-
 	/* Boot engine. */
 	err = pm_runtime_resume_and_get(context->client->base.dev);
 	if (err < 0) {
@@ -1193,11 +1275,11 @@ put_memory_context:
 unpin_job:
 	host1x_job_unpin(job);
 put_job:
+	host1x_job_put(job);
+free_job_data:
 	if (shared_locked)
 		drm_exec_fini(&exec);
 
-	host1x_job_put(job);
-free_job_data:
 	if (job_data && job_data->used_mappings) {
 		for (i = 0; i < job_data->num_used_mappings; i++)
 			tegra_drm_mapping_put(job_data->used_mappings[i].mapping);
