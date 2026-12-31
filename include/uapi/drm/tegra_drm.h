@@ -766,6 +766,20 @@ struct drm_tegra_channel_map {
 	 * relocations or unmapping later.
 	 */
 	__u32 mapping;
+
+	/**
+	 * @iova: [out]
+	 *
+	 * Address of the memory for the channel's engine.
+	 *
+	 * HORRIBLE WORKAROUND, NOT FOR UPSTREAM: this exists only so that a
+	 * translation layer for NVIDIA's binary Tegra20 userspace driver can
+	 * hand it real addresses, which the driver writes into memory that the
+	 * engines fetch from (fragment sequencer command lists), where nothing
+	 * relocates them. Without an IOMMU it is a physical address. Userspace
+	 * must never need this; the binary driver is to be replaced.
+	 */
+	__u64 iova;
 };
 
 struct drm_tegra_channel_unmap {

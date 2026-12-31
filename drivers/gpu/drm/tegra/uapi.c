@@ -308,6 +308,9 @@ int tegra_drm_ioctl_channel_map(struct drm_device *drm, void *data, struct drm_f
 	if (err < 0)
 		goto unpin;
 
+	/* HORRIBLE WORKAROUND, see drm_tegra_channel_map.iova */
+	args->iova = mapping->iova;
+
 	mutex_unlock(&fpriv->lock);
 
 	return 0;
