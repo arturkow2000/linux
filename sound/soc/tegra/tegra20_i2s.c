@@ -460,24 +460,28 @@ static int tegra20_i2s_platform_probe(struct platform_device *pdev)
 
 	pm_runtime_enable(&pdev->dev);
 
+	/*
+	 * Register the PCM first: a card waiting for the DAI is bound as
+	 * soon as the DAI is registered, without the PCM if it isn't there.
+	 */
+	ret = tegra_pcm_platform_register(&pdev->dev);
+	if (ret) {
+		dev_err(&pdev->dev, "Could not register PCM: %d\n", ret);
+		goto err_pm_disable;
+	}
+
 	ret = snd_soc_register_component(&pdev->dev, &tegra20_i2s_component,
 					 &i2s->dai, 1);
 	if (ret) {
 		dev_err(&pdev->dev, "Could not register DAI: %d\n", ret);
 		ret = -ENOMEM;
-		goto err_pm_disable;
-	}
-
-	ret = tegra_pcm_platform_register(&pdev->dev);
-	if (ret) {
-		dev_err(&pdev->dev, "Could not register PCM: %d\n", ret);
-		goto err_unregister_component;
+		goto err_unregister_pcm;
 	}
 
 	return 0;
 
-err_unregister_component:
-	snd_soc_unregister_component(&pdev->dev);
+err_unregister_pcm:
+	tegra_pcm_platform_unregister(&pdev->dev);
 err_pm_disable:
 	pm_runtime_disable(&pdev->dev);
 err:
@@ -486,8 +490,8 @@ err:
 
 static void tegra20_i2s_platform_remove(struct platform_device *pdev)
 {
-	tegra_pcm_platform_unregister(&pdev->dev);
 	snd_soc_unregister_component(&pdev->dev);
+	tegra_pcm_platform_unregister(&pdev->dev);
 	pm_runtime_disable(&pdev->dev);
 }
 
