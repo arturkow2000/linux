@@ -383,17 +383,18 @@ static int tegra20_spdif_platform_probe(struct platform_device *pdev)
 	if (ret)
 		return ret;
 
+	/* the PCM first, see tegra20_i2s_platform_probe() */
+	ret = devm_tegra_pcm_platform_register(&pdev->dev);
+	if (ret) {
+		dev_err(&pdev->dev, "Could not register PCM: %d\n", ret);
+		return ret;
+	}
+
 	ret = devm_snd_soc_register_component(&pdev->dev,
 					      &tegra20_spdif_component,
 					      &tegra20_spdif_dai, 1);
 	if (ret) {
 		dev_err(&pdev->dev, "Could not register DAI: %d\n", ret);
-		return ret;
-	}
-
-	ret = devm_tegra_pcm_platform_register(&pdev->dev);
-	if (ret) {
-		dev_err(&pdev->dev, "Could not register PCM: %d\n", ret);
 		return ret;
 	}
 
