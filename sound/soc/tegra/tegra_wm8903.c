@@ -102,16 +102,11 @@ static int tegra_wm8903_init(struct snd_soc_pcm_runtime *rtd)
 	return 0;
 }
 
-static int tegra_wm8903_remove(struct snd_soc_card *card)
+static void tegra_wm8903_exit(struct snd_soc_pcm_runtime *rtd)
 {
-	struct snd_soc_dai_link *link = &card->dai_link[0];
-	struct snd_soc_pcm_runtime *rtd = snd_soc_get_pcm_runtime(card, link);
 	struct snd_soc_dai *codec_dai = snd_soc_rtd_to_codec(rtd, 0);
-	struct snd_soc_component *component = codec_dai->component;
 
-	wm8903_mic_detect(component, NULL, 0, 0);
-
-	return 0;
+	wm8903_mic_detect(codec_dai->component, NULL, 0, 0);
 }
 
 SND_SOC_DAILINK_DEFS(hifi,
@@ -123,6 +118,7 @@ static struct snd_soc_dai_link tegra_wm8903_dai = {
 	.name = "WM8903",
 	.stream_name = "WM8903 PCM",
 	.init = tegra_wm8903_init,
+	.exit = tegra_wm8903_exit,
 	.dai_fmt = SND_SOC_DAIFMT_I2S |
 		   SND_SOC_DAIFMT_NB_NF |
 		   SND_SOC_DAIFMT_CBC_CFC,
@@ -134,7 +130,6 @@ static struct snd_soc_card snd_soc_tegra_wm8903 = {
 	.owner = THIS_MODULE,
 	.dai_link = &tegra_wm8903_dai,
 	.num_links = 1,
-	.remove = tegra_wm8903_remove,
 	.fully_routed = true,
 };
 
