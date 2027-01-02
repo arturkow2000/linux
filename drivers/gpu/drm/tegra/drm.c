@@ -6,10 +6,13 @@
 
 #include <linux/aperture.h>
 #include <linux/bitops.h>
+#include <linux/cgroup_dmem.h>
 #include <linux/host1x.h>
 #include <linux/idr.h>
 #include <linux/iommu.h>
 #include <linux/module.h>
+#include <linux/of.h>
+#include <linux/of_reserved_mem.h>
 #include <linux/platform_device.h>
 #include <linux/pm_runtime.h>
 
@@ -1193,6 +1196,44 @@ static bool host1x_drm_wants_iommu(struct host1x_device *dev)
 	return domain != NULL;
 }
 
+/*
+ * Without an IOMMU all buffers come from the default CMA area. Its size is
+ * only shown to userspace as the capacity of the cgroup region, so fall back
+ * to the size of RAM if it isn't described in the device tree.
+ */
+static u64 tegra_drm_cma_size(void)
+{
+	struct device_node *np;
+	struct reserved_mem *rmem;
+	u64 size = 0;
+
+	for_each_node_with_property(np, "linux,cma-default") {
+		rmem = of_reserved_mem_lookup(np);
+		if (rmem && rmem->size) {
+			size = rmem->size;
+			of_node_put(np);
+			break;
+		}
+	}
+
+	return size ?: (u64)totalram_pages() << PAGE_SHIFT;
+}
+
+static int tegra_drm_register_cgroup(struct drm_device *drm)
+{
+	struct tegra_drm *tegra = drm->dev_private;
+	struct dmem_cgroup_init init = { .size = tegra_drm_cma_size() };
+	struct dmem_cgroup_region *cg;
+
+	cg = drmm_cgroup_register_region(drm, "cma", &init);
+	if (IS_ERR(cg))
+		return PTR_ERR(cg);
+
+	tegra->cg = cg;
+
+	return 0;
+}
+
 static int host1x_drm_probe(struct host1x_device *dev)
 {
 	struct device *dma_dev = dev->dev.parent;
@@ -1287,6 +1328,12 @@ static int host1x_drm_probe(struct host1x_device *dev)
 		iommu_domain_free(tegra->domain);
 		tegra->domain = NULL;
 		iova_cache_put();
+	}
+
+	if (!tegra->domain) {
+		err = tegra_drm_register_cgroup(drm);
+		if (err < 0)
+			goto device;
 	}
 
 	if (tegra->hub) {

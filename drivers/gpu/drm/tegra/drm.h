@@ -36,6 +36,9 @@ struct tegra_drm {
 
 	struct iommu_domain *domain;
 	bool use_explicit_iommu;
+
+	/* cgroup region for DMA API allocations, NULL with an IOMMU */
+	struct dmem_cgroup_region *cg;
 	struct mutex mm_lock;
 	struct drm_mm mm;
 

@@ -64,6 +64,8 @@ struct tegra_bo {
 	void *vaddr;
 	/* DMA API allocation, see TEGRA_BO_DMA_ATTRS */
 	void *dma_cookie;
+	/* cgroup charged for dma_cookie, NULL if none */
+	struct dmem_cgroup_pool_state *dmem_pool;
 	struct dma_buf *dma_buf;
 
 	struct drm_mm_node *mm;

@@ -10,6 +10,7 @@
  * Copyright (c) 2011 Samsung Electronics Co., Ltd.
  */
 
+#include <linux/cgroup_dmem.h>
 #include <linux/dma-buf.h>
 #include <linux/iommu.h>
 #include <linux/module.h>
@@ -19,6 +20,7 @@
 #include <drm/drm_drv.h>
 #include <drm/drm_dumb_buffers.h>
 #include <drm/drm_prime.h>
+#include <drm/drm_print.h>
 
 #include "drm.h"
 #include "gem.h"
@@ -437,6 +439,8 @@ static void tegra_bo_free(struct drm_device *drm, struct tegra_bo *bo)
 	} else if (bo->dma_cookie) {
 		dma_free_attrs(drm->dev, bo->gem.size, bo->dma_cookie, bo->iova,
 			       TEGRA_BO_DMA_ATTRS);
+		dmem_cgroup_uncharge(bo->dmem_pool, bo->gem.size);
+		bo->dmem_pool = NULL;
 	}
 }
 
@@ -488,10 +492,23 @@ static int tegra_bo_alloc(struct drm_device *drm, struct tegra_bo *bo)
 	} else {
 		size_t size = bo->gem.size;
 
+		if (tegra->cg) {
+			err = dmem_cgroup_try_charge(tegra->cg, size,
+						     &bo->dmem_pool, NULL);
+			if (err < 0) {
+				drm_dbg_driver(drm,
+					       "buffer of size %zu over the cgroup limit: %d\n",
+					       size, err);
+				return -ENOMEM;
+			}
+		}
+
 		bo->dma_cookie = dma_alloc_attrs(drm->dev, size, &bo->iova,
 						 GFP_KERNEL | __GFP_NOWARN,
 						 TEGRA_BO_DMA_ATTRS);
 		if (!bo->dma_cookie) {
+			dmem_cgroup_uncharge(bo->dmem_pool, size);
+			bo->dmem_pool = NULL;
 			dev_err(drm->dev,
 				"failed to allocate buffer of size %zu\n",
 				size);
