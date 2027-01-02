@@ -380,8 +380,15 @@ static void tegra_bo_vunmap(struct drm_gem_object *gem, struct iosys_map *map)
 	tegra_bo_munmap(&bo->base, map->vaddr);
 }
 
+static enum drm_gem_object_status tegra_bo_status(struct drm_gem_object *gem)
+{
+	/* buffers are never evicted */
+	return DRM_GEM_OBJECT_RESIDENT;
+}
+
 static const struct drm_gem_object_funcs tegra_gem_object_funcs = {
 	.free = tegra_bo_free_object,
+	.status = tegra_bo_status,
 	.export = tegra_gem_prime_export,
 	.vmap = tegra_bo_vmap,
 	.vunmap = tegra_bo_vunmap,

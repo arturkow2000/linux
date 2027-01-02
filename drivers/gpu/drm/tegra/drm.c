@@ -851,8 +851,14 @@ static const struct file_operations tegra_drm_fops = {
 	.read = drm_read,
 	.compat_ioctl = drm_compat_ioctl,
 	.llseek = noop_llseek,
+	.show_fdinfo = drm_show_fdinfo,
 	.fop_flags = FOP_UNSIGNED_OFFSET,
 };
+
+static void tegra_drm_show_fdinfo(struct drm_printer *p, struct drm_file *file)
+{
+	drm_show_memory_stats(p, file);
+}
 
 static int tegra_drm_context_cleanup(int id, void *p, void *data)
 {
@@ -934,6 +940,7 @@ static const struct drm_driver tegra_drm_driver = {
 			   DRIVER_SYNCOBJ_TIMELINE,
 	.open = tegra_drm_open,
 	.postclose = tegra_drm_postclose,
+	.show_fdinfo = tegra_drm_show_fdinfo,
 
 #if defined(CONFIG_DEBUG_FS)
 	.debugfs_init = tegra_debugfs_init,
